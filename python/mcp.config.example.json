@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "travel-planner": {
+      "command": "python",
+      "args": [
+        "F:\\yolo\\multi-agent-travel-planner-main\\python\\mcp_server.py"
+      ]
+    }
+  }
+}
