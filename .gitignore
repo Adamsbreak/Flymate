@@ -80,3 +80,18 @@ _tmp_flyai_cli/
 .pytest_cache/
 .coverage
 htmlcov/
+python/pytest-cache-files-*/
+
+# Local design and interview documents
+/*design*.md
+/*_plan.md
+/interview_*.md
+/project_*_interview_qa.md
+
+# Generated reports and documents
+/python/reports/
+*.pdf
+
+# Personal temporary scripts
+/generate_interview_pdf.py
+/rot.py
