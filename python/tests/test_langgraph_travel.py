@@ -1,0 +1,425 @@
+from __future__ import annotations
+
+from langgraph_travel import plan_from_request
+from langgraph_travel.adapters.domestic import DomesticFlightAPIAdapter, DomesticHotelAPIAdapter, DomesticItineraryAPIAdapter
+from langgraph_travel.agents.critic_agent import CriticAgent
+from langgraph_travel.agents.context_parser import ContextParser
+from langgraph_travel.plan_assembler import PlanAssembler
+from langgraph_travel.revision_router import RevisionRouter
+from langgraph_travel.schemas import Proposal, TravelPlanState
+from langgraph_travel.scoring import estimate_budget, rank_hotels, rank_round_trip_flights
+from langgraph_travel.state import ContextBuilder, StateManager
+from models.schemas import Flight, Hotel
+
+
+REQUEST = "我想从武汉去成都玩4天，预算5000，两个人，想住市中心，喜欢美食和城市漫步，不想太赶。"
+
+
+def _flight(no: str, price: float, hour: int = 9) -> Flight:
+    return Flight(
+        airline="测试航司",
+        flight_no=no,
+        departure_city="武汉",
+        arrival_city="成都",
+        departure_time=f"2026-05-01T{hour:02d}:00",
+        arrival_time=f"2026-05-01T{hour + 2:02d}:00",
+        price=price,
+        duration_hours=2.0,
+        stops=0,
+    )
+
+
+def _hotel(name: str, price: float, distance: float) -> Hotel:
+    return Hotel(
+        name=name,
+        city="成都",
+        district="中心城区",
+        address="成都市中心",
+        star_rating=4.0,
+        user_rating=8.8,
+        price_per_night=price,
+        distance_to_center_km=distance,
+    )
+
+
+def test_context_parser_initial_and_update():
+    parser = ContextParser()
+    initial = parser.parse(REQUEST, {"start_date": "2026-05-01", "end_date": "2026-05-04"})
+    assert initial.event_type == "new_trip_request"
+    assert initial.parsed_constraints["departure_city"] == "武汉"
+    assert initial.parsed_constraints["destination_city"] == "成都"
+    assert initial.parsed_constraints["budget_total"] == 5000
+    assert "HotelAgent" in initial.affected_agents
+
+    update = parser.parse("预算改成4000，酒店便宜点。")
+    assert update.event_type == "constraint_update"
+    assert any(item["field"] == "constraints.budget_total" for item in update.updates)
+    assert "HotelAgent" in update.affected_agents
+
+
+def test_state_manager_and_context_builder():
+    parser = ContextParser()
+    manager = StateManager()
+    state = manager.apply_event(
+        TravelPlanState(),
+        parser.parse(REQUEST, {"start_date": "2026-05-01", "end_date": "2026-05-04"}),
+    )
+    assert state.agent_states["flight"].stale is True
+    assert state.active.constraints.people_count == 2
+
+    proposal = Proposal(
+        from_agent="FlightAgent",
+        target_state="flight_state",
+        proposal_type="select_flight_candidate",
+        patch={"selected_candidate_id": "flight_001"},
+    )
+    state.working.proposals.append(proposal)
+    state = manager.apply_submitted_proposals(state)
+    assert state.meta.state_version == 1
+    assert state.active.current_plan["flight_state"]["selected_candidate_id"] == "flight_001"
+
+    context = ContextBuilder().build(state, "hotel")
+    assert context["constraints"]["destination_city"] == "成都"
+
+
+def test_scoring_functions_are_stable():
+    ranked_flights = rank_round_trip_flights([_flight("A1", 700), _flight("A2", 1200)], [_flight("B1", 600)], 2, 5000)
+    assert ranked_flights[0]["candidate_id"] == "flight_001"
+    assert ranked_flights[0]["total_price"] > 0
+
+    ranked_hotels = rank_hotels([_hotel("中心酒店", 420, 1.0), _hotel("远郊酒店", 260, 8.0)], 500, {"hotel_preference": "市中心"})
+    assert ranked_hotels[0]["final_score"] >= ranked_hotels[1]["final_score"]
+
+    budget = estimate_budget(5000, 2, 4, 3, {"selected_total_price": 2000}, {"selected_total_price": 1200}, {})
+    assert budget["status"] in {"within_budget", "over_budget"}
+
+
+def test_hotel_requirement_routes_search_filters_and_ranking():
+    parser = ContextParser()
+    message = "我想住在天津市区的汉庭酒店，希望离地铁站近一点，开业或者装修日期在2025年以后的，到市区坐地铁的时间不要超过30分钟。"
+    event = parser.parse(message, {"preferred_destination": "天津", "start_date": "2026-07-01", "end_date": "2026-07-04"})
+    requirement = event.preferences["hotel_requirement"]
+
+    assert requirement["api_search"]["keywords"] == ["汉庭"]
+    assert requirement["api_search"]["poi_name"] == "天津市区"
+    assert requirement["filters"]["require_brand_match"] is True
+    assert requirement["filters"]["renovated_after"] == 2025
+    assert requirement["filters"]["max_anchor_distance_km"] == 13.5
+    assert requirement["ranking"]["prefer_subway_access"] is True
+
+    accepted = Hotel(
+        name="汉庭天津市中心酒店",
+        city="天津",
+        brand_name="汉庭",
+        price_per_night=260,
+        distance_to_center_km=5.0,
+        renovation_year=2025,
+    )
+    remote = Hotel(
+        name="汉庭天津宝坻酒店",
+        city="天津",
+        brand_name="汉庭",
+        price_per_night=180,
+        distance_to_center_km=70.0,
+        renovation_year=2025,
+    )
+    old = Hotel(
+        name="汉庭天津火车站酒店",
+        city="天津",
+        brand_name="汉庭",
+        price_per_night=260,
+        distance_to_center_km=6.0,
+        renovation_year=2018,
+    )
+    ranked, rejected = rank_hotels([remote, old, accepted], 400, event.preferences, return_rejected=True)
+    assert [item["hotel"]["name"] for item in ranked] == ["汉庭天津市中心酒店"]
+    assert {item["hotel"]["name"] for item in rejected} == {"汉庭天津宝坻酒店", "汉庭天津火车站酒店"}
+
+
+def test_langgraph_initial_and_partial_replan(monkeypatch):
+    call_counts = {"flight": 0, "hotel": 0}
+
+    def fake_flights(self, **kwargs):
+        call_counts["flight"] += 1
+        return {
+            "outbound": [_flight("A1", 700)],
+            "return": [_flight("B1", 600)],
+            "provider_results": {"outbound": {"status": "ok"}, "return": {"status": "ok"}},
+        }
+
+    def fake_hotels(self, **kwargs):
+        call_counts["hotel"] += 1
+        return {"hotels": [_hotel("中心酒店", 420, 1.0), _hotel("便宜酒店", 260, 2.0)], "provider_result": {"status": "ok"}}
+
+    def fake_itinerary(self, **kwargs):
+        return {
+            "daily_plan": [
+                {"day": 1, "city": "成都", "main_area": "市中心", "activities": [], "notes": []},
+                {"day": 2, "city": "成都", "main_area": "宽窄巷子", "activities": [], "notes": []},
+            ],
+            "raw": {},
+        }
+
+    monkeypatch.setattr(DomesticFlightAPIAdapter, "search_round_trip_flights", fake_flights)
+    monkeypatch.setattr(DomesticHotelAPIAdapter, "search_hotels", fake_hotels)
+    monkeypatch.setattr(DomesticItineraryAPIAdapter, "generate_itinerary", fake_itinerary)
+
+    state = plan_from_request(REQUEST, {"start_date": "2026-05-01", "end_date": "2026-05-04"})
+    assert state.final_response["summary"].startswith("武汉出发")
+    assert state.active.current_plan["flight_state"]["selected_candidate_id"] == "flight_001"
+    initial_output_count = len(state.working.agent_outputs)
+    initial_flight_calls = call_counts["flight"]
+    initial_hotel_calls = call_counts["hotel"]
+
+    updated = plan_from_request("预算改成4000，酒店便宜点。", existing_state=state)
+    new_outputs = updated.working.agent_outputs[initial_output_count:]
+    assert "FlightAgent" not in [item.agent for item in new_outputs]
+    assert {"HotelAgent", "CriticAgent"}.issubset({item.agent for item in new_outputs})
+    assert call_counts["flight"] == initial_flight_calls
+    assert call_counts["hotel"] > initial_hotel_calls
+
+
+def _state_with_plan(flights=None, hotels=None, itinerary=None, budget=5000) -> TravelPlanState:
+    state = TravelPlanState()
+    state.active.constraints.departure_city = "武汉"
+    state.active.constraints.destination_city = "成都"
+    state.active.constraints.start_date = "2026-05-01"
+    state.active.constraints.end_date = "2026-05-04"
+    state.active.constraints.days = 4
+    state.active.constraints.nights = 3
+    state.active.constraints.people_count = 2
+    state.active.constraints.budget_total = budget
+    state.active.current_plan["flight_state"] = {"candidates": flights or []}
+    state.active.current_plan["hotel_state"] = {"candidates": hotels or [], "provider_result": {"status": "ok"}}
+    state.active.current_plan["itinerary_state"] = itinerary or {
+        "daily_plan": [{"day": 1, "activities": []}],
+        "estimated_ticket_cost": 200,
+        "estimated_local_transport_cost": 100,
+        "estimated_food_cost": 300,
+        "raw": {"source": "test"},
+    }
+    return state
+
+
+def _flight_candidate(cid: str, total: float, score: float = 1.0, hour: int = 9) -> dict:
+    return {
+        "candidate_id": cid,
+        "total_price": total,
+        "score": score,
+        "outbound": _flight(f"{cid}O", total / 4, hour).model_dump(),
+        "return": _flight(f"{cid}R", total / 4, 16).model_dump(),
+    }
+
+
+def _hotel_candidate(cid: str, price: float, score: float = 80, status: str = "verified_recommendable", distance: float = 1.0) -> dict:
+    hotel = _hotel(f"{cid}酒店", price, distance).model_dump()
+    hotel.update({"latitude": 30.0, "longitude": 104.0, "provider": "flyai"})
+    return {
+        "hotel_id": cid,
+        "hotel": hotel,
+        "final_score": score,
+        "candidate_status": status,
+        "geo_verified": status not in {"flyai_geo_unverified", "no_verified_match"},
+        "price_verified": price > 0,
+        "distance_to_anchor_km": distance,
+        "data_confidence": 92,
+    }
+
+
+def test_plan_assembler_generates_strategy_candidates():
+    state = _state_with_plan(
+        flights=[_flight_candidate("flight_001", 1800), _flight_candidate("flight_002", 1200), _flight_candidate("flight_003", 1600)],
+        hotels=[_hotel_candidate("hotel_001", 800), _hotel_candidate("hotel_002", 400), _hotel_candidate("hotel_003", 600)],
+    )
+    assembly = PlanAssembler().assemble(state)
+    assert 3 <= len(assembly["candidate_plans"]) <= 5
+    assert len(assembly["candidate_plans"]) < 9
+    for plan in assembly["candidate_plans"]:
+        assert "budget" in plan
+        assert "provider_status" in plan
+        assert "evidence" in plan
+        assert "missing_components" in plan
+
+
+def test_critic_reranks_legal_candidates_not_first_only():
+    state = _state_with_plan(
+        flights=[_flight_candidate("flight_001", 1800, 1.0), _flight_candidate("flight_002", 1200, 1.2)],
+        hotels=[_hotel_candidate("hotel_001", 900, 80), _hotel_candidate("hotel_002", 350, 88)],
+        budget=5000,
+    )
+    assembly = PlanAssembler().assemble(state)
+    state.active.candidate_plans = assembly["candidate_plans"]
+    output = CriticAgent().run({"active": state.active.model_dump(), "revision_round": 0, "max_revision_rounds": 3})
+    critic = output.proposals[0].patch["critic_result"]
+    assert critic["decision"] == "accept"
+    assert critic["ranking"]
+    assert critic["selected_plan_id"] != "plan_default"
+
+
+def test_budget_overrun_can_be_repaired_by_candidate_pool():
+    state = _state_with_plan(
+        flights=[_flight_candidate("flight_001", 1200)],
+        hotels=[_hotel_candidate("hotel_001", 1200, 90), _hotel_candidate("hotel_002", 250, 75)],
+        budget=3500,
+    )
+    assembly = PlanAssembler().assemble(state)
+    state.active.candidate_plans = assembly["candidate_plans"]
+    output = CriticAgent().run({"active": state.active.model_dump(), "revision_round": 0, "max_revision_rounds": 3})
+    critic = output.proposals[0].patch["critic_result"]
+    assert critic["decision"] == "accept"
+    assert critic["selected_plan_id"] in {"plan_cheaper", "plan_hotel_alternative"}
+
+
+def test_all_candidates_fail_routes_revision_then_accepts_after_hotel_fix():
+    bad = _state_with_plan(
+        flights=[_flight_candidate("flight_001", 1200)],
+        hotels=[_hotel_candidate("hotel_001", 0, 20, status="geo_verified_price_missing")],
+        budget=4000,
+    )
+    bad_assembly = PlanAssembler().assemble(bad)
+    bad.active.candidate_plans = bad_assembly["candidate_plans"]
+    bad_output = CriticAgent().run({"active": bad.active.model_dump(), "revision_round": 0, "max_revision_rounds": 3})
+    critic = bad_output.proposals[0].patch["critic_result"]
+    tasks = RevisionRouter().route(bad, critic)
+    assert critic["decision"] == "revise"
+    assert tasks and tasks[0].target_agent == "hotel"
+
+    fixed = _state_with_plan(
+        flights=[_flight_candidate("flight_001", 1200)],
+        hotels=[_hotel_candidate("hotel_002", 350, 88)],
+        budget=4000,
+    )
+    fixed_assembly = PlanAssembler().assemble(fixed)
+    fixed.active.candidate_plans = fixed_assembly["candidate_plans"]
+    fixed_output = CriticAgent().run({"active": fixed.active.model_dump(), "revision_round": 1, "max_revision_rounds": 3})
+    assert fixed_output.proposals[0].patch["critic_result"]["decision"] == "accept"
+
+
+def test_all_candidates_fail_after_three_rounds_degrades():
+    state = _state_with_plan(
+        flights=[_flight_candidate("flight_001", 1200)],
+        hotels=[_hotel_candidate("hotel_001", 0, 20, status="no_verified_match")],
+        budget=4000,
+    )
+    assembly = PlanAssembler().assemble(state)
+    state.active.candidate_plans = assembly["candidate_plans"]
+    output = CriticAgent().run({"active": state.active.model_dump(), "revision_round": 3, "max_revision_rounds": 3})
+    critic = output.proposals[0].patch["critic_result"]
+    assert critic["decision"] == "degrade"
+    assert "hotel" in critic["degradation"]["failed_components"]
+
+
+def test_returned_hotel_can_fail_validation_without_fallback():
+    state = _state_with_plan(
+        flights=[_flight_candidate("flight_001", 1200)],
+        hotels=[_hotel_candidate("hotel_001", 400, 80, status="flyai_geo_unverified")],
+        budget=4000,
+    )
+    assembly = PlanAssembler().assemble(state)
+    state.active.candidate_plans = assembly["candidate_plans"]
+    output = CriticAgent().run({"active": state.active.model_dump(), "revision_round": 0, "max_revision_rounds": 3})
+    critic = output.proposals[0].patch["critic_result"]
+    assert critic["decision"] == "revise"
+    assert any(item["component"] == "hotel" for item in critic["violations"])
+
+
+def test_missing_agent_result_marks_missing_component_and_revises():
+    state = _state_with_plan(flights=[], hotels=[_hotel_candidate("hotel_001", 400)], budget=4000)
+    assembly = PlanAssembler().assemble(state)
+    assert "flight" in assembly["candidate_plans"][0]["missing_components"]
+    state.active.candidate_plans = assembly["candidate_plans"]
+    output = CriticAgent().run({"active": state.active.model_dump(), "revision_round": 0, "max_revision_rounds": 3})
+    critic = output.proposals[0].patch["critic_result"]
+    assert critic["decision"] == "revise"
+    assert any(item["component"] == "flight" for item in critic["violations"])
+
+
+def test_hotel_amap_fallback_enriches_price(monkeypatch):
+    import langgraph_travel.adapters.domestic as domestic
+    from tools.provider_result import ProviderResult
+
+    def fake_amap_ready():
+        return True
+
+    def fake_geocode(address, city=""):
+        return {"latitude": 30.0, "longitude": 104.0}
+
+    def fake_places(query, city="", limit=5):
+        return [{
+            "name": "四川大学附近精选酒店",
+            "address": "四川大学旁",
+            "latitude": 30.001,
+            "longitude": 104.001,
+            "type": "住宿服务;宾馆酒店",
+            "adname": "武侯区",
+        }]
+
+    calls = {"count": 0}
+
+    def fake_search_hotels_with_result(**kwargs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return ProviderResult(status="ok", provider="FlyAI", data=[
+                Hotel(name="远处酒店", city="成都", price_per_night=300, distance_to_center_km=10.0, provider="flyai")
+            ])
+        return ProviderResult(status="ok", provider="FlyAI", data=[
+            Hotel(name="四川大学附近精选酒店", city="成都", price_per_night=420, provider="flyai")
+        ])
+
+    monkeypatch.setattr(domestic, "amap_ready", fake_amap_ready)
+    monkeypatch.setattr(domestic, "geocode_address_amap", fake_geocode)
+    monkeypatch.setattr(domestic, "search_places", fake_places)
+    monkeypatch.setattr(domestic, "search_hotels_with_result", fake_search_hotels_with_result)
+
+    adapter = DomesticHotelAPIAdapter()
+    result = adapter.search_hotels(
+        city="成都",
+        check_in="2026-07-01",
+        check_out="2026-07-04",
+        people_count=1,
+        area_preference="四川大学",
+        budget_per_night=500,
+        preferences={"hotel_requirement": {"api_search": {"poi_name": "四川大学"}, "filters": {"max_anchor_distance_km": 3.0}}},
+    )
+    ranked = rank_hotels(result["hotels"], 500, {"hotel_requirement": {"api_search": {"poi_name": "四川大学"}, "filters": {"max_anchor_distance_km": 3.0}}})
+    assert ranked[0]["candidate_status"] == "geo_verified_price_enriched"
+    assert ranked[0]["price_verified"] is True
+
+
+def test_hotel_amap_geo_only_is_alternative_not_selected(monkeypatch):
+    import langgraph_travel.adapters.domestic as domestic
+    from tools.provider_result import ProviderResult
+
+    monkeypatch.setattr(domestic, "amap_ready", lambda: True)
+    monkeypatch.setattr(domestic, "geocode_address_amap", lambda address, city="": {"latitude": 30.0, "longitude": 104.0})
+    monkeypatch.setattr(domestic, "search_places", lambda query, city="", limit=5: [{
+        "name": "四川大学旁无价酒店",
+        "address": "四川大学旁",
+        "latitude": 30.001,
+        "longitude": 104.001,
+        "type": "住宿服务;宾馆酒店",
+    }])
+
+    calls = {"count": 0}
+
+    def fake_search_hotels_with_result(**kwargs):
+        calls["count"] += 1
+        return ProviderResult(status="ok", provider="FlyAI", data=[] if calls["count"] > 1 else [
+            Hotel(name="远处酒店", city="成都", price_per_night=300, distance_to_center_km=10.0, provider="flyai")
+        ])
+
+    monkeypatch.setattr(domestic, "search_hotels_with_result", fake_search_hotels_with_result)
+
+    adapter = DomesticHotelAPIAdapter()
+    result = adapter.search_hotels(
+        city="成都",
+        check_in="2026-07-01",
+        check_out="2026-07-04",
+        people_count=1,
+        area_preference="四川大学",
+        budget_per_night=500,
+        preferences={"hotel_requirement": {"api_search": {"poi_name": "四川大学"}, "filters": {"max_anchor_distance_km": 3.0}}},
+    )
+    ranked = rank_hotels(result["hotels"], 500, {"hotel_requirement": {"api_search": {"poi_name": "四川大学"}, "filters": {"max_anchor_distance_km": 3.0}}})
+    assert ranked[0]["candidate_status"] == "geo_verified_price_missing"
+    assert ranked[0]["price_verified"] is False

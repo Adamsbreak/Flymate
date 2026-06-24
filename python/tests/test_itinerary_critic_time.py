@@ -1,0 +1,129 @@
+from __future__ import annotations
+
+from langgraph_travel.adapters.domestic import DomesticItineraryAPIAdapter
+from langgraph_travel.agents.critic_agent import CriticAgent
+from langgraph_travel.plan_assembler import PlanAssembler
+from langgraph_travel.schemas import TravelPlanState
+from models.schemas import Activity, Flight, Hotel
+
+
+def _flight_candidate(candidate_id: str, return_departure: str = "2026-05-04T16:00:00") -> dict:
+    return {
+        "candidate_id": candidate_id,
+        "total_price": 1200,
+        "score": 1.0,
+        "outbound": Flight(
+            airline="Test Air",
+            flight_no="TA100",
+            departure_city="Hefei",
+            arrival_city="Kunming",
+            departure_time="2026-05-01T09:00:00",
+            arrival_time="2026-05-01T11:30:00",
+            price=600,
+            duration_hours=2.5,
+        ).model_dump(),
+        "return": Flight(
+            airline="Test Air",
+            flight_no="TA101",
+            departure_city="Kunming",
+            arrival_city="Hefei",
+            departure_time=return_departure,
+            arrival_time="2026-05-04T09:55:00",
+            price=600,
+            duration_hours=2.5,
+        ).model_dump(),
+    }
+
+
+def _hotel_candidate() -> dict:
+    return {
+        "hotel_id": "hotel_001",
+        "hotel": Hotel(name="Center Hotel", city="Kunming", price_per_night=300).model_dump(),
+        "final_score": 90,
+        "candidate_status": "verified_recommendable",
+        "geo_verified": True,
+        "price_verified": True,
+        "distance_to_anchor_km": 1.0,
+        "data_confidence": 92,
+    }
+
+
+def _state_with_itinerary(itinerary: dict, return_departure: str = "2026-05-04T16:00:00") -> TravelPlanState:
+    state = TravelPlanState()
+    state.active.constraints.departure_city = "Hefei"
+    state.active.constraints.destination_city = "Kunming"
+    state.active.constraints.start_date = "2026-05-01"
+    state.active.constraints.end_date = "2026-05-04"
+    state.active.constraints.days = 4
+    state.active.constraints.nights = 3
+    state.active.constraints.people_count = 1
+    state.active.constraints.budget_total = 5000
+    state.active.current_plan["flight_state"] = {"candidates": [_flight_candidate("flight_001", return_departure)]}
+    state.active.current_plan["hotel_state"] = {"candidates": [_hotel_candidate()], "provider_result": {"status": "ok"}}
+    state.active.current_plan["itinerary_state"] = itinerary
+    return state
+
+
+def test_critic_rejects_itinerary_conflicting_with_return_flight():
+    itinerary = {
+        "daily_plan": [
+            {"day": 1, "activities": []},
+            {"day": 4, "activities": [{"name": "Museum", "time_slot": "morning", "duration_hours": 2}]},
+        ],
+        "estimated_ticket_cost": 100,
+        "estimated_local_transport_cost": 100,
+        "estimated_food_cost": 100,
+        "raw": {"source": "test"},
+    }
+    state = _state_with_itinerary(itinerary, return_departure="2026-05-04T07:20:00")
+    assembly = PlanAssembler().assemble(state)
+    state.active.candidate_plans = assembly["candidate_plans"]
+
+    output = CriticAgent().run({"active": state.active.model_dump(), "revision_round": 0, "max_revision_rounds": 3})
+    critic = output.proposals[0].patch["critic_result"]
+
+    assert critic["decision"] == "revise"
+    assert any(item["type"] == "time_violation" and item["suggested_agent"] == "ItineraryAgent" for item in critic["violations"])
+
+
+def test_itinerary_uses_llm_queries_then_amap_candidates_and_cuts_return_day(monkeypatch):
+    import langgraph_travel.adapters.domestic as domestic
+
+    seen_queries = []
+
+    def fake_chat_completion(*args, **kwargs):
+        return '{"themes":["lake"],"poi_queries":["Dianchi Lake","Yunnan Museum"],"area_queries":["Dianchi"]}'
+
+    def fake_search_activities(city, interests=None, slot="", **kwargs):
+        query = (interests or ["unknown"])[0]
+        seen_queries.append((query, slot))
+        return [
+            Activity(
+                name=f"{query}-{slot}",
+                category="sightseeing",
+                location=city,
+                address=f"{city}-{query}-{slot}",
+                duration_hours=2,
+                price=0,
+                time_slot=slot,
+                provider="amap",
+            )
+        ]
+
+    monkeypatch.setattr(domestic, "chat_completion", fake_chat_completion)
+    monkeypatch.setattr(domestic, "search_activities", fake_search_activities)
+
+    result = DomesticItineraryAPIAdapter().generate_itinerary(
+        destination_city="Kunming",
+        days=3,
+        interests=["nature"],
+        pace="轻松",
+        arrival_time="2026-05-01T09:00:00",
+        return_time="2026-05-03T07:20:00",
+        preferences={"interests": ["nature"]},
+    )
+
+    assert result["raw"]["source"] == "llm_interest_amap_poi_rules"
+    assert result["raw"]["interest_brief"]["poi_queries"][0] == "Dianchi Lake"
+    assert any(query == "Dianchi Lake" for query, _slot in seen_queries)
+    assert result["daily_plan"][-1]["activities"] == []
