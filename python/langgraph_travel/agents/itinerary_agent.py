@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from langgraph_travel.adapters import DomesticItineraryAPIAdapter
 from langgraph_travel.schemas import AgentOutput, Proposal
 
@@ -17,29 +19,33 @@ class ItineraryAgent:
         days = int(constraints.get("days") or 3)
         hotel_summary = context.get("hotel_summary") or {}
         flight_summary = context.get("flight_summary") or {}
+        task = context.get("task") or {}
+        itinerary_preferences = _itinerary_preferences(preferences, constraints, task)
         itinerary = self.adapter.generate_itinerary(
             destination_city=city,
             days=days,
-            interests=preferences.get("interests") or ["美食", "城市漫步"],
-            pace=preferences.get("pace") or constraints.get("pace") or "轻松",
+            interests=itinerary_preferences["interests"],
+            pace=itinerary_preferences["pace"],
             hotel_area=hotel_summary.get("recommended_area"),
             arrival_time=_flight_time(flight_summary, "outbound", "arrival_time"),
             return_time=_flight_time(flight_summary, "return", "departure_time"),
-            preferences=preferences,
+            preferences=itinerary_preferences["preferences"],
         )
         daily_plan = itinerary.get("daily_plan", [])
+        estimates = _estimate_itinerary_costs(daily_plan, int(constraints.get("people_count") or 1))
         proposal = Proposal(
             from_agent=self.name,
             target_state="itinerary_state",
             proposal_type="update_itinerary",
             patch={
                 "daily_plan": daily_plan,
-                "estimated_ticket_cost": days * 80 * int(constraints.get("people_count") or 1),
-                "estimated_local_transport_cost": days * 45 * int(constraints.get("people_count") or 1),
-                "estimated_food_cost": days * 120 * int(constraints.get("people_count") or 1),
+                "estimated_ticket_cost": estimates["tickets"],
+                "estimated_local_transport_cost": estimates["local_transport"],
+                "estimated_food_cost": estimates["food"],
+                "cost_estimate_quality": estimates["quality"],
                 "raw": itinerary.get("raw", {}),
             },
-            reason="围绕住宿区域、兴趣偏好和轻松节奏生成每日安排。",
+            reason="围绕住宿区域、结构化行程偏好和当前修订约束生成每日安排。",
         )
         return AgentOutput(
             agent=self.name,
@@ -56,3 +62,100 @@ def _flight_time(flight_state: dict, leg: str, key: str) -> str | None:
     candidate = next((item for item in candidates if item.get("candidate_id") == selected_id), candidates[0] if candidates else {})
     leg_data = candidate.get(leg) or {}
     return leg_data.get(key)
+
+
+def _itinerary_preferences(preferences: dict[str, Any], constraints: dict[str, Any], task: dict[str, Any]) -> dict[str, Any]:
+    requirement = preferences.get("itinerary_requirement") or {}
+    interests = _dedupe_texts(
+        _as_list(requirement.get("geo_anchors"))
+        + [item.get("name") for item in requirement.get("must_include") or [] if isinstance(item, dict)]
+        + _as_list(requirement.get("themes"))
+        + _as_list(preferences.get("interests"))
+    )
+    if not interests:
+        interests = ["美食", "城市漫步"]
+
+    pace = _display_pace(requirement.get("pace") or preferences.get("pace") or constraints.get("pace") or "轻松")
+    avoid = _dedupe_texts(_as_list(requirement.get("avoid")) + _as_list(preferences.get("avoid")))
+    task_text = " ".join(
+        str(value)
+        for value in [
+            task.get("goal"),
+            " ".join(task.get("constraints") or []),
+            " ".join(task.get("allowed_changes") or []),
+        ]
+        if value
+    )
+    if any(keyword in task_text for keyword in ["activity_density", "comfort_issue", "降低密度", "偏满", "时间冲突", "time_window"]):
+        pace = "轻松"
+        avoid = _dedupe_texts(avoid + ["太赶"])
+    if any(keyword in task_text for keyword in ["budget_violation", "预算", "付费", "tickets"]):
+        avoid = _dedupe_texts(avoid + ["付费活动", "太贵"])
+
+    adapter_preferences = dict(preferences)
+    adapter_preferences["interests"] = interests
+    adapter_preferences["pace"] = pace
+    adapter_preferences["avoid"] = avoid
+    if task:
+        adapter_preferences["revision_task"] = {
+            "goal": task.get("goal"),
+            "constraints": task.get("constraints") or [],
+            "allowed_changes": task.get("allowed_changes") or [],
+        }
+    return {"interests": interests, "pace": pace, "preferences": adapter_preferences}
+
+
+def _estimate_itinerary_costs(daily_plan: list[dict[str, Any]], people_count: int) -> dict[str, Any]:
+    activities = [
+        activity
+        for day in daily_plan
+        for activity in (day.get("activities") or [])
+        if isinstance(activity, dict)
+    ]
+    ticket_prices = [_to_float(activity.get("price")) for activity in activities if activity.get("price") not in (None, "")]
+    travel_minutes = [_to_float(activity.get("travel_from_prev_minutes")) for activity in activities if activity.get("travel_from_prev_minutes") not in (None, "")]
+    tickets = round(sum(ticket_prices) * max(people_count, 1), 2)
+    local_transport = round(sum(minutes for minutes in travel_minutes if minutes > 0) * 1.5 * max(people_count, 1), 2)
+    return {
+        "tickets": tickets,
+        "local_transport": local_transport,
+        "food": 0.0,
+        "quality": {
+            "tickets": "provider_price" if ticket_prices else "missing_price",
+            "local_transport": "route_minutes_estimate" if travel_minutes else "missing_route_minutes",
+            "food": "not_estimated",
+        },
+    }
+
+
+def _display_pace(value: Any) -> str:
+    text = str(value or "").lower()
+    if text in {"slow", "轻松", "悠闲"}:
+        return "轻松"
+    if text in {"packed", "紧凑", "多打卡"}:
+        return "紧凑"
+    return "正常"
+
+
+def _as_list(value: Any) -> list[Any]:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    return [value]
+
+
+def _dedupe_texts(values: list[Any]) -> list[str]:
+    result: list[str] = []
+    for value in values:
+        text = str(value or "").strip()
+        if text and text not in result:
+            result.append(text)
+    return result
+
+
+def _to_float(value: Any) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0

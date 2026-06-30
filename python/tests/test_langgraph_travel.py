@@ -9,7 +9,7 @@ from langgraph_travel.cache import tool_cache
 from langgraph_travel.graph import LangGraphTravelAgent, build_final_response
 from langgraph_travel.plan_assembler import PlanAssembler
 from langgraph_travel.revision_router import RevisionRouter
-from langgraph_travel.schemas import Proposal, TravelPlanState
+from langgraph_travel.schemas import Proposal, RevisionTask, TravelPlanState
 from langgraph_travel.scoring import estimate_budget, rank_hotels, rank_round_trip_flights
 from langgraph_travel.state import ContextBuilder, StateManager
 from config.settings import settings
@@ -113,6 +113,55 @@ def test_pace_update_is_persisted_and_passed_to_itinerary_agent():
     output = ItineraryAgent(adapter=FakeItineraryAdapter()).run(ContextBuilder().build(updated, "itinerary"))
     assert captured["pace"] == "轻松"
     assert output.proposals[0].patch["daily_plan"][0]["pace"] == "轻松"
+
+
+def test_itinerary_agent_consumes_itinerary_requirement_and_revision_task():
+    parser = ContextParser()
+    manager = StateManager()
+    state = manager.apply_event(
+        TravelPlanState(),
+        parser.parse(
+            "我想从武汉去成都玩3天，预算5000，两个人，想去宽窄巷子，第二天想去周边古镇，傍晚看夜景。",
+            {"start_date": "2026-05-01", "end_date": "2026-05-03"},
+        ),
+    )
+    state.working.revision_tasks = [
+        RevisionTask(
+            target_agent="itinerary",
+            goal="Revise itinerary to satisfy activity_density.",
+            constraints=["第 1 天行程偏满。"],
+            allowed_changes=["itinerary_state"],
+        )
+    ]
+    captured = {}
+
+    class FakeItineraryAdapter:
+        def generate_itinerary(self, **kwargs):
+            captured.update(kwargs)
+            return {
+                "daily_plan": [
+                    {
+                        "day": 1,
+                        "activities": [
+                            {"name": "宽窄巷子", "time_slot": "morning", "price": 20, "travel_from_prev_minutes": 10}
+                        ],
+                    }
+                ],
+                "raw": {},
+            }
+
+    output = ItineraryAgent(adapter=FakeItineraryAdapter()).run(ContextBuilder().build(state, "itinerary"))
+    patch = output.proposals[0].patch
+
+    assert "宽窄巷子" in captured["interests"]
+    assert "周边古镇" in captured["interests"]
+    assert captured["pace"] == "轻松"
+    assert captured["preferences"]["revision_task"]["goal"] == "Revise itinerary to satisfy activity_density."
+    assert captured["preferences"]["avoid"] == ["太赶"]
+    assert patch["estimated_ticket_cost"] == 40
+    assert patch["estimated_local_transport_cost"] == 30
+    assert patch["estimated_food_cost"] == 0
+    assert patch["cost_estimate_quality"]["tickets"] == "provider_price"
 
 
 def test_update_with_unchanged_structured_context_does_not_rerun_flight():
