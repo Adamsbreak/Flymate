@@ -105,23 +105,26 @@ class LangGraphTravelAgent:
 
     def _node_route_affected_agents(self, payload: dict[str, Any]) -> dict[str, Any]:
         state: TravelPlanState = payload["state"]
-        agents = self._agents_to_run(state)
-        parallel_agents = [agent for agent in ("flight", "hotel") if agent in agents]
-        ran_parallel: set[str] = set()
-        if len(parallel_agents) > 1:
-            outputs = self._run_agents_parallel(state, parallel_agents)
-            for agent_name in parallel_agents:
-                state = self.manager.write_agent_output(state, outputs[agent_name])
-                state = self.manager.apply_submitted_proposals(state)
-            ran_parallel = set(parallel_agents)
+        for _ in range(len(AGENT_ORDER) + 1):
+            agents = self._agents_to_run(state)
+            if not agents:
+                break
+            parallel_agents = [agent for agent in ("flight", "hotel") if agent in agents]
+            ran_parallel: set[str] = set()
+            if len(parallel_agents) > 1:
+                outputs = self._run_agents_parallel(state, parallel_agents)
+                for agent_name in parallel_agents:
+                    state = self.manager.write_agent_output(state, outputs[agent_name])
+                    state = self.manager.apply_submitted_proposals(state)
+                ran_parallel = set(parallel_agents)
 
-        for agent_name in agents:
-            if agent_name in ran_parallel:
-                continue
-            context = self.context_builder.build(state, agent_name)
-            output = self.agents[agent_name].run(context)
-            state = self.manager.write_agent_output(state, output)
-            state = self.manager.apply_submitted_proposals(state)
+            for agent_name in agents:
+                if agent_name in ran_parallel:
+                    continue
+                context = self.context_builder.build(state, agent_name)
+                output = self.agents[agent_name].run(context)
+                state = self.manager.write_agent_output(state, output)
+                state = self.manager.apply_submitted_proposals(state)
         payload["state"] = state
         return payload
 
@@ -193,16 +196,94 @@ class LangGraphTravelAgent:
         critic = state.active.current_plan.get("critic_state", {}).get("critic_result", {})
         if critic.get("decision") != "revise" or state.revision_round >= state.max_revision_rounds:
             state.working.revision_tasks = []
+            state.active.pending_tasks = []
+            return state
+        signature = self._critic_revision_signature(critic)
+        if signature and self._seen_revision_signature(state, signature):
+            degraded = dict(critic)
+            violations = degraded.get("violations") or []
+            degraded["decision"] = "degrade"
+            degraded["degradation"] = {
+                "level": "best_effort",
+                "reason": "同一组问题在一次修订后仍未改善，继续重试大概率只会重复消耗修订次数。",
+                "failed_components": sorted({str(item.get("component") or "plan") for item in violations}),
+                "messages": degraded.get("hard_violations") or [str(item.get("message") or "") for item in violations],
+            }
+            state.active.current_plan.setdefault("critic_state", {})["critic_result"] = degraded
+            state.active.current_scores["decision"] = "degrade"
+            state.working.revision_tasks = []
+            state.active.pending_tasks = []
+            state.touch()
             return state
         tasks = self.revision_router.route(state, critic)
         if not tasks:
             state.working.revision_tasks = []
+            state.active.pending_tasks = []
             return state
         state.revision_round += 1
+        if signature:
+            state.working.temporary_findings.append(
+                {
+                    "type": "critic_revision_signature",
+                    "signature": signature,
+                    "revision_round": state.revision_round,
+                    "targets": [task.target_agent for task in tasks],
+                }
+            )
         state.working.revision_tasks = tasks
         state.active.pending_tasks = list(tasks)
         self.manager.mark_stale(state, [task.target_agent for task in tasks])
         return state
+
+    @staticmethod
+    def _seen_revision_signature(state: TravelPlanState, signature: list[str]) -> bool:
+        return any(
+            item.get("type") == "critic_revision_signature" and item.get("signature") == signature
+            for item in state.working.temporary_findings
+        )
+
+    @staticmethod
+    def _critic_revision_signature(critic: dict[str, Any]) -> list[str]:
+        result: list[str] = []
+        for violation in critic.get("violations") or []:
+            evidence = violation.get("evidence") or {}
+            evidence_key = ""
+            if violation.get("type") == "budget_violation":
+                evidence_key = "|".join(
+                    [
+                        f"budget={_rounded_number(evidence.get('budget_total'))}",
+                        f"estimated={_rounded_number(evidence.get('estimated_total'))}",
+                    ]
+                )
+            elif violation.get("component") == "hotel":
+                evidence_key = "|".join(
+                    [
+                        f"hotel={evidence.get('hotel_id') or ''}",
+                        f"status={evidence.get('candidate_status') or violation.get('constraint_key') or ''}",
+                    ]
+                )
+            elif violation.get("type") == "missing_data":
+                missing = ",".join(str(item) for item in evidence.get("missing_components") or [])
+                evidence_key = f"missing={missing}"
+            result.append(
+                "|".join(
+                    [
+                        str(violation.get("type") or ""),
+                        str(violation.get("component") or ""),
+                        str(violation.get("constraint_key") or ""),
+                        str(violation.get("suggested_agent") or ""),
+                        evidence_key,
+                    ]
+                )
+            )
+        return sorted(result)
+
+
+def _rounded_number(value: Any) -> str:
+    try:
+        return str(round(float(value), 2))
+    except (TypeError, ValueError):
+        return ""
 
 
 def build_final_response(state: TravelPlanState) -> dict[str, Any]:
@@ -217,7 +298,10 @@ def build_final_response(state: TravelPlanState) -> dict[str, Any]:
     warnings = [issue.message for issue in state.active.open_issues if issue.status == "open"]
     warnings.extend(critic.get("hard_violations", []))
     warnings.extend((critic.get("degradation") or {}).get("messages", []))
-    warnings = list(dict.fromkeys(warnings))
+    warnings = [item for item in dict.fromkeys(warnings) if item]
+    decision = str(critic.get("decision") or "unknown")
+    degradation = _build_degradation_summary(critic)
+    next_actions = _build_next_actions(decision, degradation, warnings)
     alternatives = [
         {
             "plan_id": item.get("plan_id"),
@@ -230,6 +314,7 @@ def build_final_response(state: TravelPlanState) -> dict[str, Any]:
     ][:4]
     return {
         "summary": f"{constraints.departure_city or '待定出发地'}出发，{constraints.destination_city or '待定目的地'}{constraints.days or ''}天国内游",
+        "status": _response_status(decision),
         "flight": {
             "selected_candidate": flight.get("candidate_id"),
             "reason": "价格、时间和行程衔接综合较优" if flight else "机票待补充信息或待确认",
@@ -244,10 +329,65 @@ def build_final_response(state: TravelPlanState) -> dict[str, Any]:
         "daily_plan": itinerary.get("daily_plan", []),
         "budget": budget,
         "critic": critic,
+        "degradation": degradation,
+        "data_quality": _response_data_quality(selected, critic),
         "alternatives": alternatives,
         "warnings": warnings,
+        "next_actions": next_actions,
         "adjustable_options": ["降低酒店预算", "改成更轻松的行程", "减少付费活动", "更换住宿区域"],
     }
+
+
+def _response_status(decision: str) -> str:
+    if decision == "accept":
+        return "ready"
+    if decision == "degrade":
+        return "best_effort"
+    if decision == "revise":
+        return "needs_revision"
+    if decision == "fail":
+        return "failed"
+    return "unknown"
+
+
+def _build_degradation_summary(critic: dict[str, Any]) -> dict[str, Any]:
+    degradation = critic.get("degradation") or {}
+    if not degradation:
+        return {}
+    return {
+        "level": degradation.get("level") or "best_effort",
+        "reason": degradation.get("reason") or "方案存在未完全满足的约束，当前仅能作为待复核方案。",
+        "failed_components": list(degradation.get("failed_components") or []),
+        "messages": [message for message in degradation.get("messages") or [] if message],
+    }
+
+
+def _response_data_quality(selected: dict[str, Any], critic: dict[str, Any]) -> str:
+    if critic.get("decision") == "degrade":
+        return "best_effort"
+    if not selected:
+        return "partial"
+    if selected.get("missing_components"):
+        return "partial"
+    return str(selected.get("data_quality") or "verified")
+
+
+def _build_next_actions(decision: str, degradation: dict[str, Any], warnings: list[str]) -> list[str]:
+    if decision == "accept" and not warnings:
+        return ["可以继续微调预算、住宿区域、行程节奏或兴趣偏好。"]
+    actions: list[str] = []
+    failed = set(degradation.get("failed_components") or [])
+    if "flight" in failed:
+        actions.append("补充或放宽出发时间、返程时间，以便重新筛选航班。")
+    if "hotel" in failed:
+        actions.append("放宽酒店位置、品牌、价格或装修年份约束，扩大可验证候选池。")
+    if "itinerary" in failed:
+        actions.append("降低每日活动密度，或调整抵达/返程当天的活动安排。")
+    if "plan" in failed or decision == "degrade":
+        actions.append("提高总预算、降低住宿/活动成本，或接受当前 best-effort 方案并人工复核。")
+    if not actions and warnings:
+        actions.append("请根据 warnings 中的风险点补充约束或确认是否接受当前方案。")
+    return list(dict.fromkeys(actions))
 
 
 def plan_from_request(

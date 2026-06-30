@@ -296,77 +296,6 @@ class DomesticItineraryAPIAdapter:
         return_time: str | None = None,
         preferences: dict | None = None,
     ) -> dict:
-        daily_plan: list[dict] = []
-        keywords = interests or ["美食", "景点"]
-        if hotel_area:
-            keywords = [hotel_area] + keywords
-        for day in range(1, max(days, 1) + 1):
-            slot_plan = self._one_day(destination_city, day, keywords, pace)
-            if day == 1 and arrival_time:
-                slot_plan["notes"].append(f"已考虑抵达时间：{arrival_time}")
-            if day == days and return_time:
-                slot_plan["notes"].append(f"已考虑返程时间：{return_time}")
-            daily_plan.append(slot_plan)
-        return {"daily_plan": daily_plan, "raw": {"source": "amap_poi_rules"}}
-
-    @staticmethod
-    def _one_day(city: str, day: int, interests: list[str], pace: str) -> dict:
-        slots = ["morning", "afternoon", "evening"]
-        activities: list[Activity] = []
-        for slot in slots:
-            batch = []
-            for interest in interests[:3]:
-                try:
-                    batch = tool_cache.get_or_set(
-                        cache_key("activity", city=city, interest=interest, slot=slot),
-                        lambda interest=interest, slot=slot: search_activities(city=city, interests=[interest], slot=slot, limit=3),
-                    )
-                except Exception:
-                    batch = []
-                if batch:
-                    break
-            if batch:
-                activities.append(batch[0])
-        if not activities:
-            places = tool_cache.get_or_set(
-                cache_key("places", city=city, query=f"{city}热门景点", limit=3),
-                lambda: search_places(query=f"{city}热门景点", city=city, limit=3),
-            )
-            for place in places[:3]:
-                activities.append(
-                    Activity(
-                        name=str(place.get("name") or "城市漫步"),
-                        city=city if hasattr(Activity, "city") else "",
-                        category="sightseeing",
-                        address=str(place.get("address") or ""),
-                        district=str(place.get("adname") or ""),
-                        latitude=place.get("latitude"),
-                        longitude=place.get("longitude"),
-                        provider="amap_place_fallback",
-                    )
-                )
-        return {
-            "day": day,
-            "city": city,
-            "main_area": activities[0].district if activities else city,
-            "pace": pace or "轻松",
-            "activities": [activity.model_dump() for activity in activities[: 2 if pace == "轻松" else 3]],
-            "notes": [],
-        }
-
-
-class DomesticItineraryAPIAdapter:
-    def generate_itinerary(
-        self,
-        destination_city: str,
-        days: int,
-        interests: list[str],
-        pace: str,
-        hotel_area: str | None = None,
-        arrival_time: str | None = None,
-        return_time: str | None = None,
-        preferences: dict | None = None,
-    ) -> dict:
         interest_brief = self._collect_interest_queries(destination_city, days, interests, pace, preferences or {})
         keywords = interest_brief.get("poi_queries") or interests or ["美食", "景点"]
         area_keywords = interest_brief.get("area_queries") or []
@@ -450,11 +379,12 @@ class DomesticItineraryAPIAdapter:
         if day == days:
             ret = _parse_datetime(return_time)
             if ret:
-                if ret.hour < 10:
+                return_hour = ret.hour + ret.minute / 60
+                if return_hour < 13:
                     slots = []
-                elif ret.hour < 14:
+                elif return_hour < 18:
                     slots = [slot for slot in slots if slot == "morning"]
-                elif ret.hour < 18:
+                elif return_hour < 23:
                     slots = [slot for slot in slots if slot in {"morning", "afternoon"}]
         return slots
 
@@ -490,10 +420,13 @@ class DomesticItineraryAPIAdapter:
                     break
             if batch:
                 selected = batch[0]
+                if not selected.time_slot:
+                    selected = selected.model_copy(update={"time_slot": slot})
                 used_activity_keys.add(_activity_key(selected))
                 activities.append(selected)
 
         if not activities and allowed_slots:
+            fallback_slot = allowed_slots[0]
             places = tool_cache.get_or_set(
                 cache_key("places", city=city, query=f"{city}热门景点", limit=5),
                 lambda: search_places(query=f"{city}热门景点", city=city, limit=5),
@@ -512,6 +445,7 @@ class DomesticItineraryAPIAdapter:
                         latitude=place.get("latitude"),
                         longitude=place.get("longitude"),
                         provider="amap_place_fallback",
+                        time_slot=fallback_slot,
                     )
                 )
                 if len(activities) >= 3:

@@ -24,6 +24,12 @@ DEPENDENCY_RULES: dict[str, list[str]] = {
 }
 
 
+PROPOSAL_DEPENDENCY_RULES: dict[str, list[str]] = {
+    "flight_state": ["itinerary"],
+    "hotel_state": ["itinerary"],
+}
+
+
 class StateManager:
     def create_or_clone(self, existing_state: TravelPlanState | None = None) -> TravelPlanState:
         return existing_state.model_copy(deep=True) if existing_state else TravelPlanState()
@@ -56,13 +62,19 @@ class StateManager:
             value = update.get("new_value")
             if not field or value in (None, ""):
                 continue
-            self._set_field(state, field, value)
-            changed_fields.append(field)
+            if self._set_field_if_changed(state, field, value):
+                changed_fields.append(field)
 
         if "constraints.start_date" in changed_fields or "constraints.end_date" in changed_fields:
             self._derive_trip_length(state)
         elif state.active.constraints.days and not state.active.constraints.nights:
             state.active.constraints.nights = max(state.active.constraints.days - 1, 1)
+
+        if changed_fields:
+            state.revision_round = 0
+            state.working.temporary_findings = [
+                item for item in state.working.temporary_findings if item.get("type") != "critic_revision_signature"
+            ]
 
         if not state.active.assumptions:
             state.active.assumptions.extend([
@@ -84,14 +96,18 @@ class StateManager:
 
     def detect_affected_agents(self, changed_fields: list[str], event: ParsedEvent) -> list[str]:
         agents: list[str] = []
-        for name in event.affected_agents:
-            normalized = self._normalize_agent_name(name)
-            if normalized and normalized not in agents:
-                agents.append(normalized)
+        include_declared_agents = event.event_type != "constraint_update" or not changed_fields
+        if include_declared_agents:
+            for name in event.affected_agents:
+                normalized = self._normalize_agent_name(name)
+                if normalized and normalized not in agents:
+                    agents.append(normalized)
         for field in changed_fields:
             for agent in DEPENDENCY_RULES.get(field, []):
                 if agent not in agents:
                     agents.append(agent)
+        if event.event_type == "constraint_update" and changed_fields and not agents:
+            agents.append("critic")
         return agents
 
     def mark_stale(self, state: TravelPlanState, agents: list[str]) -> None:
@@ -132,6 +148,7 @@ class StateManager:
         submitted = [proposal for proposal in state.working.proposals if proposal.status == "submitted"]
         for proposal in submitted:
             self.apply_proposal_in_place(state, proposal)
+            self.mark_stale(state, PROPOSAL_DEPENDENCY_RULES.get(proposal.target_state, []))
             proposal.status = "accepted"
             state.history_summary.accepted_decisions.append(
                 {
@@ -176,6 +193,29 @@ class StateManager:
             if hasattr(state.active.preferences, key):
                 old_value = getattr(state.active.preferences, key)
                 setattr(state.active.preferences, key, StateManager._coerce_model_value(old_value, value))
+
+    @staticmethod
+    def _set_field_if_changed(state: TravelPlanState, field: str, value: Any) -> bool:
+        if field.startswith("constraints."):
+            key = field.split(".", 1)[1]
+            if not hasattr(state.active.constraints, key):
+                return False
+            old_value = getattr(state.active.constraints, key)
+            if old_value == value:
+                return False
+            setattr(state.active.constraints, key, value)
+            return True
+        if field.startswith("preferences."):
+            key = field.split(".", 1)[1]
+            if not hasattr(state.active.preferences, key):
+                return False
+            old_value = getattr(state.active.preferences, key)
+            coerced = StateManager._coerce_model_value(old_value, value)
+            if old_value == coerced:
+                return False
+            setattr(state.active.preferences, key, coerced)
+            return True
+        return False
 
     @staticmethod
     def _derive_trip_length(state: TravelPlanState) -> None:

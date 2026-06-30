@@ -49,6 +49,7 @@ class ContextBuilder:
                 },
                 "preferences": {
                     "interests": preferences.get("interests"),
+                    "pace": preferences.get("pace"),
                     "avoid": preferences.get("avoid"),
                 },
                 "flight_summary": current_plan.get("flight_state", {}),

@@ -73,9 +73,10 @@ class HotelAgent:
         recommendable_statuses = {"verified_recommendable", "geo_verified_price_enriched"}
         selected = next((item for item in ranked if item.get("candidate_status") in recommendable_statuses), None)
         estimated_price = nightly_budget or 450
+        selected_area = (selected["hotel"].get("district") or selected["hotel"].get("address")) if selected else None
         patch = {
             "recommended_strategy": "single_base",
-            "recommended_area": preferences.get("hotel_preference") or (selected["hotel"].get("district") if selected else "市中心/核心商圈"),
+            "recommended_area": selected_area or preferences.get("hotel_preference") or "市中心/核心商圈",
             "candidates": ranked,
             "rejected_candidates": rejected[:8],
             "hotel_requirement": requirement,

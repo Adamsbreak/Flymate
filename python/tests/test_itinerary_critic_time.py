@@ -127,3 +127,25 @@ def test_itinerary_uses_llm_queries_then_amap_candidates_and_cuts_return_day(mon
     assert result["raw"]["interest_brief"]["poi_queries"][0] == "Dianchi Lake"
     assert any(query == "Dianchi Lake" for query, _slot in seen_queries)
     assert result["daily_plan"][-1]["activities"] == []
+
+
+def test_itinerary_cuts_late_morning_return_day_before_fallback_places(monkeypatch):
+    import langgraph_travel.adapters.domestic as domestic
+
+    monkeypatch.setattr(domestic, "search_activities", lambda *args, **kwargs: [])
+    monkeypatch.setattr(
+        domestic,
+        "search_places",
+        lambda *args, **kwargs: [{"name": "Fallback Museum", "address": "Center", "adname": "Core"}],
+    )
+
+    result = DomesticItineraryAPIAdapter().generate_itinerary(
+        destination_city="Kunming",
+        days=3,
+        interests=["nature"],
+        pace="轻松",
+        return_time="2026-05-03T10:00:00",
+        preferences={"interests": ["nature"]},
+    )
+
+    assert result["daily_plan"][-1]["activities"] == []

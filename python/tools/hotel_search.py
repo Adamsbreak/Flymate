@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+from datetime import date as date_type, datetime
 
 from loguru import logger
 
@@ -8,6 +9,7 @@ from config.settings import settings
 from models.schemas import Hotel
 from tools.amadeus_api import amadeus_ready, search_hotels_live as search_hotels_amadeus
 from tools.flyai_api import flyai_ready, search_hotels_live as search_hotels_flyai
+from tools.provider_result import ProviderResult, mark_model_provider, safe_call
 
 
 CITY_HOTEL_DATA: dict[str, list[dict[str, object]]] = {
@@ -39,11 +41,51 @@ def search_hotels(
     max_price: float | None = None,
     sort: str = "rate_desc",
     hotel_stars: str = "",
+    hotel_types: str = "",
+    keywords: list[str] | None = None,
+    hotel_bed_types: list[str] | None = None,
     poi_name: str = "",
 ) -> list[Hotel]:
+    return search_hotels_with_result(
+        city=city,
+        check_in=check_in,
+        check_out=check_out,
+        style=style,
+        adults=adults,
+        room_quantity=room_quantity,
+        max_price=max_price,
+        sort=sort,
+        hotel_stars=hotel_stars,
+        hotel_types=hotel_types,
+        keywords=keywords,
+        hotel_bed_types=hotel_bed_types,
+        poi_name=poi_name,
+    ).data
+
+
+def search_hotels_with_result(
+    city: str,
+    check_in: str,
+    check_out: str,
+    style: str = "comfort",
+    adults: int = 1,
+    room_quantity: int = 1,
+    max_price: float | None = None,
+    sort: str = "rate_desc",
+    hotel_stars: str = "",
+    hotel_types: str = "",
+    keywords: list[str] | None = None,
+    hotel_bed_types: list[str] | None = None,
+    poi_name: str = "",
+) -> ProviderResult[list[Hotel]]:
     provider = settings.HOTEL_PROVIDER
 
     if provider == "flyai":
+        if _is_past_stay(check_in, check_out):
+            return _past_date_result(
+                provider_name="FlyAI",
+                mock_fn=lambda: _search_hotels_mock(city=city, check_in=check_in, check_out=check_out, style=style),
+            )
         return _search_live_or_fallback(
             ready=flyai_ready(),
             provider_name="FlyAI",
@@ -56,6 +98,9 @@ def search_hotels(
                 max_price=max_price,
                 sort=sort,
                 hotel_stars=hotel_stars,
+                hotel_types=hotel_types,
+                keywords=keywords,
+                hotel_bed_types=hotel_bed_types,
                 poi_name=poi_name,
             ),
             mock_fn=lambda: _search_hotels_mock(city=city, check_in=check_in, check_out=check_out, style=style),
@@ -75,23 +120,31 @@ def search_hotels(
             mock_fn=lambda: _search_hotels_mock(city=city, check_in=check_in, check_out=check_out, style=style),
         )
 
-    return _search_hotels_mock(city=city, check_in=check_in, check_out=check_out, style=style)
+    hotels = _search_hotels_mock(city=city, check_in=check_in, check_out=check_out, style=style)
+    return ProviderResult(
+        status="empty" if not hotels else "ok",
+        provider="mock",
+        data=hotels,
+        confidence=0.35,
+        fallback_level="mock",
+    )
 
 
-def _search_live_or_fallback(ready: bool, provider_name: str, live_fn, mock_fn) -> list[Hotel]:
-    if not ready:
-        if settings.ALLOW_MOCK_FALLBACK:
-            logger.warning(f"{provider_name} not configured, falling back to mock hotels")
-            return mock_fn()
-        raise RuntimeError(f"{provider_name} hotel provider is not configured")
-
-    try:
-        return live_fn()
-    except Exception as exc:
-        if settings.ALLOW_MOCK_FALLBACK:
-            logger.warning(f"{provider_name} hotel lookup failed, falling back to mock: {exc}")
-            return mock_fn()
-        raise RuntimeError(f"{provider_name} hotel lookup failed: {exc}") from exc
+def _search_live_or_fallback(ready: bool, provider_name: str, live_fn, mock_fn) -> ProviderResult[list[Hotel]]:
+    result = safe_call(
+        provider_name=provider_name,
+        ready=ready,
+        live_fn=live_fn,
+        fallback_fn=lambda: mark_model_provider(mock_fn(), "mock_fallback"),
+        allow_fallback=settings.ALLOW_MOCK_FALLBACK,
+        retries=1,
+        empty_value=[],
+    )
+    if result.status == "degraded":
+        logger.warning(f"{result.message}; using mock fallback hotels")
+    elif result.status == "failed":
+        logger.warning(result.message)
+    return result
 
 
 def _search_hotels_mock(city: str, check_in: str, check_out: str, style: str = "comfort") -> list[Hotel]:
@@ -127,3 +180,34 @@ def _search_hotels_mock(city: str, check_in: str, check_out: str, style: str = "
         )
 
     return sorted(results, key=lambda hotel: hotel.price_per_night)
+
+
+def _is_past_stay(check_in: str, check_out: str) -> bool:
+    try:
+        check_in_date = datetime.strptime(check_in, "%Y-%m-%d").date()
+        check_out_date = datetime.strptime(check_out, "%Y-%m-%d").date()
+    except ValueError:
+        return False
+    return check_in_date < date_type.today() or check_out_date <= date_type.today()
+
+
+def _past_date_result(provider_name: str, mock_fn) -> ProviderResult[list[Hotel]]:
+    if settings.ALLOW_MOCK_FALLBACK:
+        return ProviderResult(
+            status="degraded",
+            provider=provider_name,
+            data=mark_model_provider(mock_fn(), "mock_fallback"),
+            error_type="past_date",
+            message=f"{provider_name} live hotel search does not support past stay dates",
+            confidence=0.45,
+            fallback_level="mock",
+        )
+    return ProviderResult(
+        status="failed",
+        provider=provider_name,
+        data=[],
+        error_type="past_date",
+        message=f"{provider_name} live hotel search does not support past stay dates",
+        confidence=0.0,
+        fallback_level="none",
+    )

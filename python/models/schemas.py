@@ -114,6 +114,8 @@ class Hotel(BaseModel):
     latitude: Optional[float] = None
     longitude: Optional[float] = None
     brand_name: str = ""
+    opening_year: Optional[int] = None
+    renovation_year: Optional[int] = None
 
 
 class HotelSearchResult(BaseModel):

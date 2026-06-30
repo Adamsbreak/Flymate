@@ -21,7 +21,7 @@ class ItineraryAgent:
             destination_city=city,
             days=days,
             interests=preferences.get("interests") or ["美食", "城市漫步"],
-            pace=constraints.get("pace") or "轻松",
+            pace=preferences.get("pace") or constraints.get("pace") or "轻松",
             hotel_area=hotel_summary.get("recommended_area"),
             arrival_time=_flight_time(flight_summary, "outbound", "arrival_time"),
             return_time=_flight_time(flight_summary, "return", "departure_time"),

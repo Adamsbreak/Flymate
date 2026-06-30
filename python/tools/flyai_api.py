@@ -58,6 +58,9 @@ def search_hotels_live(
     sort: str = "rate_desc",
     max_price: float | None = None,
     hotel_stars: str = "",
+    hotel_types: str = "",
+    keywords: list[str] | None = None,
+    hotel_bed_types: list[str] | None = None,
     poi_name: str = "",
 ) -> list[Hotel]:
     _ = adults
@@ -73,6 +76,12 @@ def search_hotels_live(
         arguments["maxPrice"] = round(float(max_price), 2)
     if hotel_stars:
         arguments["hotelStars"] = hotel_stars
+    if hotel_types:
+        arguments["hotelTypes"] = hotel_types
+    if keywords:
+        arguments["keywords"] = [str(item) for item in keywords if str(item).strip()]
+    if hotel_bed_types:
+        arguments["hotelBedTypes"] = [str(item) for item in hotel_bed_types if str(item).strip()]
     if poi_name:
         arguments["poiName"] = poi_name
 
@@ -249,6 +258,8 @@ def _parse_hotel_item(item: dict[str, Any], city: str) -> Hotel | None:
         latitude=_parse_optional_float(item.get("latitude")),
         longitude=_parse_optional_float(item.get("longitude")),
         brand_name=str(item.get("brandName") or ""),
+        opening_year=_parse_optional_int(item.get("openingYear") or item.get("openYear") or item.get("openDate")),
+        renovation_year=_parse_optional_int(item.get("renovationYear") or item.get("decorateYear") or item.get("renovationDate")),
     )
 
 
@@ -340,3 +351,15 @@ def _parse_optional_float(value: Any) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def _parse_optional_int(value: Any) -> int | None:
+    if value in ("", None):
+        return None
+    if isinstance(value, int):
+        return value
+    text = str(value).strip()
+    match = re.search(r"(\d{4})", text)
+    if not match:
+        return None
+    return int(match.group(1))

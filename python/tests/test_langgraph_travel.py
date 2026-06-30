@@ -4,11 +4,15 @@ from langgraph_travel import plan_from_request
 from langgraph_travel.adapters.domestic import DomesticFlightAPIAdapter, DomesticHotelAPIAdapter, DomesticItineraryAPIAdapter
 from langgraph_travel.agents.critic_agent import CriticAgent
 from langgraph_travel.agents.context_parser import ContextParser
+from langgraph_travel.agents.itinerary_agent import ItineraryAgent
+from langgraph_travel.cache import tool_cache
+from langgraph_travel.graph import LangGraphTravelAgent, build_final_response
 from langgraph_travel.plan_assembler import PlanAssembler
 from langgraph_travel.revision_router import RevisionRouter
 from langgraph_travel.schemas import Proposal, TravelPlanState
 from langgraph_travel.scoring import estimate_budget, rank_hotels, rank_round_trip_flights
 from langgraph_travel.state import ContextBuilder, StateManager
+from config.settings import settings
 from models.schemas import Flight, Hotel
 
 
@@ -82,6 +86,61 @@ def test_state_manager_and_context_builder():
     assert context["constraints"]["destination_city"] == "成都"
 
 
+def test_pace_update_is_persisted_and_passed_to_itinerary_agent():
+    parser = ContextParser()
+    manager = StateManager()
+    state = manager.apply_event(
+        TravelPlanState(),
+        parser.parse(
+            "我想从武汉去成都玩3天，预算5000，两个人。",
+            {"start_date": "2026-05-01", "end_date": "2026-05-03"},
+        ),
+    )
+
+    state.revision_round = state.max_revision_rounds
+    updated = manager.apply_event(state, parser.parse("行程改成轻松一点"))
+    assert updated.active.preferences.pace == "轻松"
+    assert updated.agent_states["itinerary"].stale is True
+    assert updated.revision_round == 0
+
+    captured = {}
+
+    class FakeItineraryAdapter:
+        def generate_itinerary(self, **kwargs):
+            captured.update(kwargs)
+            return {"daily_plan": [{"day": 1, "activities": [], "notes": [], "pace": kwargs["pace"]}], "raw": {}}
+
+    output = ItineraryAgent(adapter=FakeItineraryAdapter()).run(ContextBuilder().build(updated, "itinerary"))
+    assert captured["pace"] == "轻松"
+    assert output.proposals[0].patch["daily_plan"][0]["pace"] == "轻松"
+
+
+def test_update_with_unchanged_structured_context_does_not_rerun_flight():
+    parser = ContextParser()
+    manager = StateManager()
+    structured = {
+        "preferred_destination": "成都",
+        "start_date": "2026-05-01",
+        "end_date": "2026-05-03",
+    }
+    state = manager.apply_event(
+        TravelPlanState(),
+        parser.parse("我想从武汉去成都玩3天，预算5000，两个人。", structured),
+    )
+    for agent_state in state.agent_states.values():
+        agent_state.stale = False
+
+    updated = manager.apply_event(state, parser.parse("预算改成4000，酒店便宜点。", structured))
+
+    changed_fields = updated.history_summary.important_user_updates[-1]["changed_fields"]
+    assert "constraints.budget_total" in changed_fields
+    assert "constraints.destination_city" not in changed_fields
+    assert "constraints.start_date" not in changed_fields
+    assert "constraints.end_date" not in changed_fields
+    assert updated.agent_states["flight"].stale is False
+    assert updated.agent_states["hotel"].stale is True
+
+
 def test_scoring_functions_are_stable():
     ranked_flights = rank_round_trip_flights([_flight("A1", 700), _flight("A2", 1200)], [_flight("B1", 600)], 2, 5000)
     assert ranked_flights[0]["candidate_id"] == "flight_001"
@@ -138,20 +197,25 @@ def test_hotel_requirement_routes_search_filters_and_ranking():
 
 def test_langgraph_initial_and_partial_replan(monkeypatch):
     call_counts = {"flight": 0, "hotel": 0}
+    itinerary_hotel_areas = []
 
     def fake_flights(self, **kwargs):
         call_counts["flight"] += 1
         return {
-            "outbound": [_flight("A1", 700)],
-            "return": [_flight("B1", 600)],
+            "outbound": [_flight("A1", 300)],
+            "return": [_flight("B1", 300)],
             "provider_results": {"outbound": {"status": "ok"}, "return": {"status": "ok"}},
         }
 
     def fake_hotels(self, **kwargs):
         call_counts["hotel"] += 1
+        if call_counts["hotel"] > 1:
+            cheap = _hotel("budget_hotel", 260, 2.0).model_copy(update={"district": "budget_area"})
+            return {"hotels": [cheap], "provider_result": {"status": "ok"}}
         return {"hotels": [_hotel("中心酒店", 420, 1.0), _hotel("便宜酒店", 260, 2.0)], "provider_result": {"status": "ok"}}
 
     def fake_itinerary(self, **kwargs):
+        itinerary_hotel_areas.append(kwargs.get("hotel_area"))
         return {
             "daily_plan": [
                 {"day": 1, "city": "成都", "main_area": "市中心", "activities": [], "notes": []},
@@ -166,6 +230,8 @@ def test_langgraph_initial_and_partial_replan(monkeypatch):
 
     state = plan_from_request(REQUEST, {"start_date": "2026-05-01", "end_date": "2026-05-04"})
     assert state.final_response["summary"].startswith("武汉出发")
+    assert state.final_response["status"] == "ready"
+    assert state.final_response["data_quality"] in {"verified", "partial"}
     assert state.active.current_plan["flight_state"]["selected_candidate_id"] == "flight_001"
     initial_output_count = len(state.working.agent_outputs)
     initial_flight_calls = call_counts["flight"]
@@ -174,9 +240,34 @@ def test_langgraph_initial_and_partial_replan(monkeypatch):
     updated = plan_from_request("预算改成4000，酒店便宜点。", existing_state=state)
     new_outputs = updated.working.agent_outputs[initial_output_count:]
     assert "FlightAgent" not in [item.agent for item in new_outputs]
-    assert {"HotelAgent", "CriticAgent"}.issubset({item.agent for item in new_outputs})
+    assert {"HotelAgent", "ItineraryAgent", "CriticAgent"}.issubset({item.agent for item in new_outputs})
     assert call_counts["flight"] == initial_flight_calls
     assert call_counts["hotel"] > initial_hotel_calls
+    assert itinerary_hotel_areas[-1] == "budget_area"
+
+
+def test_langgraph_smoke_with_real_adapters_and_mock_providers(monkeypatch):
+    monkeypatch.setattr(settings, "FLIGHT_PROVIDER", "mock")
+    monkeypatch.setattr(settings, "HOTEL_PROVIDER", "mock")
+    monkeypatch.setattr(settings, "MAPS_PROVIDER", "mock")
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "mock")
+    monkeypatch.setattr(settings, "ALLOW_MOCK_FALLBACK", True)
+    tool_cache.clear()
+
+    state = plan_from_request(
+        "我想从武汉去成都玩3天，预算10000，两个人，想住市中心，喜欢美食和城市漫步，不想太赶。",
+        {"start_date": "2026-07-10", "end_date": "2026-07-12"},
+    )
+    response = state.final_response
+    assert response["status"] in {"ready", "best_effort"}
+    assert response["summary"].startswith("武汉出发")
+    assert response["data_quality"] in {"verified", "partial", "best_effort"}
+    assert "next_actions" in response
+    assert len(state.active.current_plan["flight_state"]["candidates"]) > 0
+    assert len(state.active.current_plan["hotel_state"]["candidates"]) > 0
+    assert len(response["daily_plan"]) == 3
+    assert state.active.pending_tasks == []
+    assert state.working.revision_tasks == []
 
 
 def _state_with_plan(flights=None, hotels=None, itinerary=None, budget=5000) -> TravelPlanState:
@@ -293,6 +384,40 @@ def test_all_candidates_fail_routes_revision_then_accepts_after_hotel_fix():
     fixed.active.candidate_plans = fixed_assembly["candidate_plans"]
     fixed_output = CriticAgent().run({"active": fixed.active.model_dump(), "revision_round": 1, "max_revision_rounds": 3})
     assert fixed_output.proposals[0].patch["critic_result"]["decision"] == "accept"
+
+
+def test_repeated_critic_violation_degrades_without_second_identical_retry():
+    state = _state_with_plan(
+        flights=[_flight_candidate("flight_001", 1200)],
+        hotels=[_hotel_candidate("hotel_001", 0, 20, status="geo_verified_price_missing")],
+        budget=4000,
+    )
+    assembly = PlanAssembler().assemble(state)
+    state.active.candidate_plans = assembly["candidate_plans"]
+
+    manager = StateManager()
+    graph_agent = LangGraphTravelAgent()
+    first_output = CriticAgent().run({"active": state.active.model_dump(), "revision_round": 0, "max_revision_rounds": 3})
+    state = manager.write_agent_output(state, first_output)
+    state = manager.apply_submitted_proposals(state)
+    state = graph_agent._create_revision_tasks_from_critic(state)
+    assert state.revision_round == 1
+    assert state.working.revision_tasks
+
+    second_output = CriticAgent().run({"active": state.active.model_dump(), "revision_round": state.revision_round, "max_revision_rounds": 3})
+    state = manager.write_agent_output(state, second_output)
+    state = manager.apply_submitted_proposals(state)
+    state = graph_agent._create_revision_tasks_from_critic(state)
+    critic = state.active.current_plan["critic_state"]["critic_result"]
+    assert critic["decision"] == "degrade"
+    assert state.revision_round == 1
+    assert state.working.revision_tasks == []
+    assert "未改善" in critic["degradation"]["reason"]
+    final_response = build_final_response(state)
+    assert final_response["status"] == "best_effort"
+    assert final_response["data_quality"] == "best_effort"
+    assert final_response["degradation"]["failed_components"]
+    assert final_response["next_actions"]
 
 
 def test_all_candidates_fail_after_three_rounds_degrades():

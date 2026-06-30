@@ -71,6 +71,7 @@ class TravelPreferences(BaseModel):
     hotel_preference: str | None = None
     hotel_requirement: HotelRequirement = Field(default_factory=HotelRequirement)
     flight_preference: str | None = None
+    pace: str | None = None
     price_sensitivity: str | None = None
     food_preference: list[str] = Field(default_factory=list)
     avoid: list[str] = Field(default_factory=list)

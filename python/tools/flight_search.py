@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+from datetime import date as date_type, datetime
 
 from loguru import logger
 
@@ -8,6 +9,7 @@ from config.settings import settings
 from models.schemas import Flight
 from tools.amadeus_api import amadeus_ready, search_flights_live as search_flights_amadeus
 from tools.flyai_api import flyai_ready, search_flights_live as search_flights_flyai
+from tools.provider_result import ProviderResult, mark_model_provider, safe_call
 
 
 AIRLINES = [
@@ -32,9 +34,38 @@ def search_flights(
     count: int = 6,
     adults: int = 1,
 ) -> list[Flight]:
+    return search_flights_with_result(
+        departure_city=departure_city,
+        arrival_city=arrival_city,
+        date=date,
+        cabin_class=cabin_class,
+        count=count,
+        adults=adults,
+    ).data
+
+
+def search_flights_with_result(
+    departure_city: str,
+    arrival_city: str,
+    date: str,
+    cabin_class: str = "economy",
+    count: int = 6,
+    adults: int = 1,
+) -> ProviderResult[list[Flight]]:
     provider = settings.FLIGHT_PROVIDER
 
     if provider == "flyai":
+        if _is_past_date(date):
+            return _past_date_result(
+                provider_name="FlyAI",
+                mock_fn=lambda: _search_flights_mock(
+                    departure_city=departure_city,
+                    arrival_city=arrival_city,
+                    date=date,
+                    cabin_class=cabin_class,
+                    count=count,
+                ),
+            )
         return _search_live_or_fallback(
             ready=flyai_ready(),
             provider_name="FlyAI",
@@ -76,29 +107,37 @@ def search_flights(
             ),
         )
 
-    return _search_flights_mock(
+    flights = _search_flights_mock(
         departure_city=departure_city,
         arrival_city=arrival_city,
         date=date,
         cabin_class=cabin_class,
         count=count,
     )
+    return ProviderResult(
+        status="empty" if not flights else "ok",
+        provider="mock",
+        data=flights,
+        confidence=0.35,
+        fallback_level="mock",
+    )
 
 
-def _search_live_or_fallback(ready: bool, provider_name: str, live_fn, mock_fn) -> list[Flight]:
-    if not ready:
-        if settings.ALLOW_MOCK_FALLBACK:
-            logger.warning(f"{provider_name} not configured, falling back to mock flights")
-            return mock_fn()
-        raise RuntimeError(f"{provider_name} flight provider is not configured")
-
-    try:
-        return live_fn()
-    except Exception as exc:
-        if settings.ALLOW_MOCK_FALLBACK:
-            logger.warning(f"{provider_name} flight lookup failed, falling back to mock: {exc}")
-            return mock_fn()
-        raise RuntimeError(f"{provider_name} flight lookup failed: {exc}") from exc
+def _search_live_or_fallback(ready: bool, provider_name: str, live_fn, mock_fn) -> ProviderResult[list[Flight]]:
+    result = safe_call(
+        provider_name=provider_name,
+        ready=ready,
+        live_fn=live_fn,
+        fallback_fn=lambda: mark_model_provider(mock_fn(), "mock_fallback"),
+        allow_fallback=settings.ALLOW_MOCK_FALLBACK,
+        retries=1,
+        empty_value=[],
+    )
+    if result.status == "degraded":
+        logger.warning(f"{result.message}; using mock fallback flights")
+    elif result.status == "failed":
+        logger.warning(result.message)
+    return result
 
 
 def _search_flights_mock(
@@ -135,3 +174,32 @@ def _search_flights_mock(
             )
         )
     return flights
+
+
+def _is_past_date(value: str) -> bool:
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").date() < date_type.today()
+    except ValueError:
+        return False
+
+
+def _past_date_result(provider_name: str, mock_fn) -> ProviderResult[list[Flight]]:
+    if settings.ALLOW_MOCK_FALLBACK:
+        return ProviderResult(
+            status="degraded",
+            provider=provider_name,
+            data=mark_model_provider(mock_fn(), "mock_fallback"),
+            error_type="past_date",
+            message=f"{provider_name} live flight search does not support past departure dates",
+            confidence=0.45,
+            fallback_level="mock",
+        )
+    return ProviderResult(
+        status="failed",
+        provider=provider_name,
+        data=[],
+        error_type="past_date",
+        message=f"{provider_name} live flight search does not support past departure dates",
+        confidence=0.0,
+        fallback_level="none",
+    )
