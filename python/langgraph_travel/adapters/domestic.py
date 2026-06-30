@@ -16,8 +16,7 @@ from tools.amap_api import amap_ready, geocode_address_amap
 
 from langgraph_travel.cache import cache_key, tool_cache
 from langgraph_travel.planner.feasibility import allowed_slots_for_day
-from langgraph_travel.planner.retrieval import activity_key, retrieve_fallback_activities, retrieve_slot_candidates
-from langgraph_travel.planner.scoring import activity_limit, select_activity
+from langgraph_travel.planner.itinerary import plan_day
 
 
 class DomesticFlightAPIAdapter:
@@ -384,50 +383,18 @@ class DomesticItineraryAPIAdapter:
         area_keywords: list[str],
         preferences: dict,
     ) -> dict:
-        activities: list[Activity] = []
-        requirement = preferences.get("itinerary_requirement") or {}
-        avoid_terms = _dedupe_texts((preferences.get("avoid") or []) + (requirement.get("avoid") or []))
-        must_names = _dedupe_texts([item.get("name") for item in requirement.get("must_include") or [] if isinstance(item, dict)])
-        max_activities = activity_limit(pace, requirement)
-        for slot in allowed_slots:
-            candidates = retrieve_slot_candidates(
-                city=city,
-                interests=interests,
-                slot=slot,
-                area_keywords=area_keywords,
-                used_activity_keys=used_activity_keys,
-                avoid_terms=avoid_terms,
-                search_activities_fn=search_activities,
-            )
-            selected = select_activity(candidates, slot, interests, must_names, activities[-1] if activities else None)
-            if selected:
-                used_activity_keys.add(activity_key(selected))
-                activities.append(selected)
-            if len(activities) >= max_activities:
-                break
-
-        if not activities and allowed_slots:
-            fallback_slot = allowed_slots[0]
-            fallback_activities = retrieve_fallback_activities(
-                city=city,
-                slot=fallback_slot,
-                limit=max_activities,
-                used_activity_keys=used_activity_keys,
-                avoid_terms=avoid_terms,
-                search_places_fn=search_places,
-            )
-            for activity in fallback_activities:
-                used_activity_keys.add(activity_key(activity))
-            activities.extend(fallback_activities)
-
-        return {
-            "day": day,
-            "city": city,
-            "main_area": activities[0].district if activities else city,
-            "pace": pace or "轻松",
-            "activities": [activity.model_dump() for activity in activities[:max_activities]],
-            "notes": [],
-        }
+        return plan_day(
+            city=city,
+            day=day,
+            interests=interests,
+            pace=pace,
+            allowed_slots=allowed_slots,
+            used_activity_keys=used_activity_keys,
+            area_keywords=area_keywords,
+            preferences=preferences,
+            search_activities_fn=search_activities,
+            search_places_fn=search_places,
+        )
 
 def calc_nights(start: str | None, end: str | None, default: int = 3) -> int:
     if not start or not end:
