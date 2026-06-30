@@ -187,3 +187,67 @@ def test_itinerary_cuts_late_morning_return_day_before_fallback_places(monkeypat
     )
 
     assert result["daily_plan"][-1]["activities"] == []
+
+
+def test_itinerary_selects_deterministic_scored_candidates_not_provider_first(monkeypatch):
+    import langgraph_travel.adapters.domestic as domestic
+
+    def fake_search_activities(city, interests=None, slot="", **kwargs):
+        query = (interests or [""])[0]
+        if query == "宽窄巷子":
+            return [
+                Activity(name="普通街区", category="sightseeing", location=city, rating=7.0, price=50, time_slot=slot),
+                Activity(name="宽窄巷子", category="sightseeing", location=city, rating=8.0, price=0, time_slot=slot),
+            ]
+        return [
+            Activity(name=f"{query}人多景点", category="sightseeing", location=city, rating=9.9, price=0, time_slot=slot),
+            Activity(name=f"{query}安静街区", category="sightseeing", location=city, rating=8.0, price=0, time_slot=slot),
+        ]
+
+    monkeypatch.setattr(domestic, "search_activities", fake_search_activities)
+
+    result = DomesticItineraryAPIAdapter().generate_itinerary(
+        destination_city="成都",
+        days=1,
+        interests=["宽窄巷子", "城市漫步"],
+        pace="轻松",
+        preferences={
+            "avoid": ["人多"],
+            "itinerary_requirement": {
+                "pace": "slow",
+                "must_include": [{"name": "宽窄巷子", "hard": True}],
+                "avoid": ["人多"],
+            },
+        },
+    )
+
+    names = [item["name"] for item in result["daily_plan"][0]["activities"]]
+    assert names[0] == "宽窄巷子"
+    assert all("人多" not in name for name in names)
+    assert len(names) <= 2
+
+
+def test_itinerary_writes_travel_minutes_for_geo_compact_sequence(monkeypatch):
+    import langgraph_travel.adapters.domestic as domestic
+
+    def fake_search_activities(city, interests=None, slot="", **kwargs):
+        if slot == "morning":
+            return [Activity(name="A", category="sightseeing", latitude=30.0, longitude=104.0, rating=9.0, time_slot=slot)]
+        return [
+            Activity(name="Far", category="sightseeing", latitude=31.0, longitude=105.0, rating=9.0, time_slot=slot),
+            Activity(name="Near", category="sightseeing", latitude=30.01, longitude=104.01, rating=8.8, time_slot=slot),
+        ]
+
+    monkeypatch.setattr(domestic, "search_activities", fake_search_activities)
+
+    result = DomesticItineraryAPIAdapter().generate_itinerary(
+        destination_city="成都",
+        days=1,
+        interests=["景点"],
+        pace="轻松",
+        preferences={"itinerary_requirement": {"pace": "slow"}},
+    )
+
+    activities = result["daily_plan"][0]["activities"]
+    assert [item["name"] for item in activities] == ["A", "Near"]
+    assert activities[1]["travel_time_minutes"] > 0

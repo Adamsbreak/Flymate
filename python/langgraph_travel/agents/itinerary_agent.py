@@ -113,7 +113,11 @@ def _estimate_itinerary_costs(daily_plan: list[dict[str, Any]], people_count: in
         if isinstance(activity, dict)
     ]
     ticket_prices = [_to_float(activity.get("price")) for activity in activities if activity.get("price") not in (None, "")]
-    travel_minutes = [_to_float(activity.get("travel_from_prev_minutes")) for activity in activities if activity.get("travel_from_prev_minutes") not in (None, "")]
+    travel_minutes = [
+        _to_float(activity.get("travel_from_prev_minutes", activity.get("travel_time_minutes")))
+        for activity in activities
+        if activity.get("travel_from_prev_minutes", activity.get("travel_time_minutes")) not in (None, "")
+    ]
     tickets = round(sum(ticket_prices) * max(people_count, 1), 2)
     local_transport = round(sum(minutes for minutes in travel_minutes if minutes > 0) * 1.5 * max(people_count, 1), 2)
     return {

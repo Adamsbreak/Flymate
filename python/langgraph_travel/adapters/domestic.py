@@ -5,6 +5,7 @@ import re
 from datetime import datetime
 from math import asin, cos, radians, sin, sqrt
 from difflib import SequenceMatcher
+from hashlib import sha1
 
 from models.schemas import Activity, Flight, Hotel
 from tools.activity_search import search_activities
@@ -300,6 +301,7 @@ class DomesticItineraryAPIAdapter:
         interest_brief = self._collect_interest_queries(destination_city, days, interests, pace, preferences or {})
         keywords = interest_brief.get("poi_queries") or interests or ["美食", "景点"]
         area_keywords = interest_brief.get("area_queries") or []
+        planner_preferences = preferences or {}
         if hotel_area:
             keywords = [hotel_area] + keywords
             area_keywords = [hotel_area] + area_keywords
@@ -315,6 +317,7 @@ class DomesticItineraryAPIAdapter:
                 allowed_slots=self._allowed_slots(day, days, arrival_time, return_time),
                 used_activity_keys=used_activity_keys,
                 area_keywords=area_keywords,
+                preferences=planner_preferences,
             )
             if day == 1 and arrival_time:
                 slot_plan["notes"].append(f"已考虑抵达时间：{arrival_time}")
@@ -378,10 +381,15 @@ class DomesticItineraryAPIAdapter:
         allowed_slots: list[str],
         used_activity_keys: set[str],
         area_keywords: list[str],
+        preferences: dict,
     ) -> dict:
         activities: list[Activity] = []
+        requirement = preferences.get("itinerary_requirement") or {}
+        avoid_terms = _dedupe_texts((preferences.get("avoid") or []) + (requirement.get("avoid") or []))
+        must_names = _dedupe_texts([item.get("name") for item in requirement.get("must_include") or [] if isinstance(item, dict)])
+        max_activities = _activity_limit(pace, requirement)
         for slot in allowed_slots:
-            batch: list[Activity] = []
+            candidates: list[Activity] = []
             for interest in interests[:6]:
                 try:
                     batch = tool_cache.get_or_set(
@@ -396,15 +404,17 @@ class DomesticItineraryAPIAdapter:
                     )
                 except Exception:
                     batch = []
-                batch = [activity for activity in batch if _activity_key(activity) not in used_activity_keys]
-                if batch:
-                    break
-            if batch:
-                selected = batch[0]
-                if not selected.time_slot:
-                    selected = selected.model_copy(update={"time_slot": slot})
+                candidates.extend(
+                    activity
+                    for activity in batch
+                    if _activity_key(activity) not in used_activity_keys and not _avoid_activity(activity, avoid_terms)
+                )
+            selected = _select_activity(candidates, slot, interests, must_names, activities[-1] if activities else None)
+            if selected:
                 used_activity_keys.add(_activity_key(selected))
                 activities.append(selected)
+            if len(activities) >= max_activities:
+                break
 
         if not activities and allowed_slots:
             fallback_slot = allowed_slots[0]
@@ -412,9 +422,11 @@ class DomesticItineraryAPIAdapter:
                 cache_key("places", city=city, query=f"{city}热门景点", limit=5),
                 lambda: search_places(query=f"{city}热门景点", city=city, limit=5),
             )
-            for place in places:
+            for place in sorted(places, key=_place_sort_key):
                 key = f"{place.get('name')}|{place.get('address')}"
                 if key in used_activity_keys:
+                    continue
+                if _avoid_place(place, avoid_terms):
                     continue
                 used_activity_keys.add(key)
                 activities.append(
@@ -429,7 +441,7 @@ class DomesticItineraryAPIAdapter:
                         time_slot=fallback_slot,
                     )
                 )
-                if len(activities) >= 3:
+                if len(activities) >= max_activities:
                     break
 
         return {
@@ -437,9 +449,111 @@ class DomesticItineraryAPIAdapter:
             "city": city,
             "main_area": activities[0].district if activities else city,
             "pace": pace or "轻松",
-            "activities": [activity.model_dump() for activity in activities[: 2 if pace == "轻松" else 3]],
+            "activities": [activity.model_dump() for activity in activities[:max_activities]],
             "notes": [],
         }
+
+
+def _select_activity(
+    candidates: list[Activity],
+    slot: str,
+    interests: list[str],
+    must_names: list[str],
+    previous: Activity | None,
+) -> Activity | None:
+    if not candidates:
+        return None
+    ranked = sorted(
+        candidates,
+        key=lambda activity: _activity_sort_key(activity, slot, interests, must_names, previous),
+    )
+    selected = ranked[0]
+    updates: dict[str, object] = {}
+    if not selected.time_slot:
+        updates["time_slot"] = slot
+    if previous and previous.latitude is not None and previous.longitude is not None and selected.latitude is not None and selected.longitude is not None:
+        distance = round(_haversine_km(float(previous.latitude), float(previous.longitude), float(selected.latitude), float(selected.longitude)), 2)
+        updates["travel_distance_km"] = distance
+        updates["travel_time_minutes"] = max(5, int(distance * 8))
+    return selected.model_copy(update=updates) if updates else selected
+
+
+def _activity_sort_key(
+    activity: Activity,
+    slot: str,
+    interests: list[str],
+    must_names: list[str],
+    previous: Activity | None,
+) -> tuple[float, str]:
+    score = 0.0
+    text = _activity_text(activity)
+    if str(activity.time_slot or slot).lower() == slot:
+        score += 8.0
+    score += float(activity.rating or 0) * 2.0
+    if any(_normal_text(name) and _normal_text(name) in _normal_text(text) for name in must_names):
+        score += 80.0
+    for index, interest in enumerate(interests[:6]):
+        if _normal_text(interest) and _normal_text(interest) in _normal_text(text):
+            score += max(3.0, 12.0 - index)
+    if activity.price <= 0:
+        score += 4.0
+    elif activity.price <= 80:
+        score += 2.0
+    if previous and previous.latitude is not None and previous.longitude is not None and activity.latitude is not None and activity.longitude is not None:
+        distance = _haversine_km(float(previous.latitude), float(previous.longitude), float(activity.latitude), float(activity.longitude))
+        score -= min(distance, 20.0) * 1.5
+    return (-round(score, 4), _stable_hash(f"{activity.name}|{activity.address}|{activity.provider}"))
+
+
+def _activity_limit(pace: str, requirement: dict) -> int:
+    normalized = str(requirement.get("pace") or pace or "").lower()
+    party = requirement.get("party") or {}
+    if normalized in {"slow", "轻松", "悠闲"}:
+        limit = 2
+    elif normalized in {"packed", "紧凑", "多打卡"}:
+        limit = 4
+    else:
+        limit = 3
+    if party.get("kids") or party.get("elderly"):
+        limit = max(2, limit - 1)
+    return limit
+
+
+def _avoid_activity(activity: Activity, avoid_terms: list[str]) -> bool:
+    text = _normal_text(_activity_text(activity))
+    return any(_normal_text(term) and _normal_text(term) in text for term in avoid_terms)
+
+
+def _avoid_place(place: dict, avoid_terms: list[str]) -> bool:
+    text = _normal_text(" ".join(str(place.get(key) or "") for key in ["name", "address", "adname", "type", "types"]))
+    return any(_normal_text(term) and _normal_text(term) in text for term in avoid_terms)
+
+
+def _activity_text(activity: Activity) -> str:
+    return " ".join(
+        str(value or "")
+        for value in [
+            activity.name,
+            activity.category,
+            activity.location,
+            activity.address,
+            activity.district,
+            activity.description,
+            activity.provider,
+        ]
+    )
+
+
+def _place_sort_key(place: dict) -> tuple[str, str]:
+    return (_stable_hash(f"{place.get('name')}|{place.get('address')}"), str(place.get("name") or ""))
+
+
+def _stable_hash(value: str) -> str:
+    return sha1(str(value).encode("utf-8")).hexdigest()
+
+
+def _normal_text(value: object) -> str:
+    return "".join(ch for ch in str(value).lower() if ch.isalnum() or "\u4e00" <= ch <= "\u9fff")
 
 
 def calc_nights(start: str | None, end: str | None, default: int = 3) -> int:
