@@ -66,10 +66,37 @@ class HotelRequirement(BaseModel):
     evidence: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class PoiIntent(BaseModel):
+    name: str
+    day_hint: int | None = None
+    slot_hint: str | None = None
+    hard: bool = True
+
+
+class DayIntent(BaseModel):
+    day: int
+    intent: str
+    area: str | None = None
+
+
+class ItineraryRequirement(BaseModel):
+    themes: list[str] = Field(default_factory=list)
+    must_include: list[PoiIntent] = Field(default_factory=list)
+    avoid: list[str] = Field(default_factory=list)
+    pace: str = "normal"
+    party: dict[str, Any] = Field(default_factory=dict)
+    daily_intents: list[DayIntent] = Field(default_factory=list)
+    daypart_prefs: dict[str, str] = Field(default_factory=dict)
+    meal_prefs: dict[str, Any] = Field(default_factory=dict)
+    geo_anchors: list[str] = Field(default_factory=list)
+    evidence: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class TravelPreferences(BaseModel):
     interests: list[str] = Field(default_factory=list)
     hotel_preference: str | None = None
     hotel_requirement: HotelRequirement = Field(default_factory=HotelRequirement)
+    itinerary_requirement: ItineraryRequirement = Field(default_factory=ItineraryRequirement)
     flight_preference: str | None = None
     pace: str | None = None
     price_sensitivity: str | None = None
@@ -222,6 +249,7 @@ class TravelPlanState(BaseModel):
                 "constraints.days",
                 "preferences.interests",
                 "preferences.pace",
+                "preferences.itinerary_requirement",
                 "flight_state",
                 "hotel_state",
             ]),

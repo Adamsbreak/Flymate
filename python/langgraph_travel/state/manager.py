@@ -21,6 +21,7 @@ DEPENDENCY_RULES: dict[str, list[str]] = {
     "preferences.price_sensitivity": ["hotel"],
     "preferences.pace": ["itinerary", "critic"],
     "preferences.interests": ["itinerary"],
+    "preferences.itinerary_requirement": ["itinerary"],
 }
 
 

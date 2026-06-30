@@ -4,6 +4,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Any
 
+from langgraph_travel.agents.itinerary_requirement_parser import ItineraryRequirementCompiler
 from langgraph_travel.schemas import ParsedEvent
 
 
@@ -12,6 +13,9 @@ CN_NUMBERS = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六":
 
 
 class ContextParser:
+    def __init__(self, itinerary_compiler: ItineraryRequirementCompiler | None = None) -> None:
+        self.itinerary_compiler = itinerary_compiler or ItineraryRequirementCompiler()
+
     def parse(self, message: str, structured: dict[str, Any] | None = None) -> ParsedEvent:
         structured = structured or {}
         message = str(message or structured.get("request") or "").strip()
@@ -26,6 +30,8 @@ class ContextParser:
         constraints.update(self._parse_dates_and_days(message))
         constraints.update(self._parse_budget_people(message))
         preferences.update(self._parse_preferences(message))
+        itinerary_requirement = self.itinerary_compiler.compile(message, structured, constraints)
+        preferences["itinerary_requirement"] = itinerary_requirement.model_dump()
         hotel_requirement = self._parse_hotel_requirement(message, constraints, preferences)
         if hotel_requirement:
             preferences["hotel_requirement"] = hotel_requirement
@@ -257,7 +263,7 @@ class ContextParser:
             affected.extend(["HotelAgent"])
         if "hotel_requirement" in preferences:
             affected.extend(["HotelAgent"])
-        if "interests" in preferences or "pace" in preferences:
+        if "interests" in preferences or "pace" in preferences or "itinerary_requirement" in preferences:
             affected.extend(["ItineraryAgent"])
         return list(dict.fromkeys(affected or ["CriticAgent"]))
 
