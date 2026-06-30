@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from langgraph_travel.planner.feasibility import check_time_windows
 from langgraph_travel.schemas import AgentOutput, Issue, Proposal, Violation
 
 
@@ -181,72 +182,36 @@ class CriticAgent:
 
     def _time_window_violations(self, plan: dict[str, Any], daily_plan: list[dict[str, Any]]) -> list[Violation]:
         flight = plan.get("flight") or {}
-        outbound_arrival = _parse_dt((flight.get("outbound") or {}).get("arrival_time"))
-        return_departure = _parse_dt((flight.get("return") or {}).get("departure_time"))
-        if not daily_plan:
-            return []
-
+        result = check_time_windows(
+            daily_plan,
+            {
+                "arrival_time": (flight.get("outbound") or {}).get("arrival_time"),
+                "return_time": (flight.get("return") or {}).get("departure_time"),
+            },
+        )
         violations: list[Violation] = []
-        first_day = min(daily_plan, key=lambda item: int(item.get("day") or 0))
-        last_day = max(daily_plan, key=lambda item: int(item.get("day") or 0))
-        if outbound_arrival:
-            blocked = [
-                item
-                for item in first_day.get("activities", [])
-                if self._slot_start_hour(item.get("time_slot")) < outbound_arrival.hour + 2
-            ]
-            if blocked:
-                violations.append(
-                    Violation(
-                        type="time_violation",
-                        component="itinerary",
-                        severity="hard",
-                        affected_state="itinerary_state",
-                        suggested_agent="ItineraryAgent",
-                        constraint_key="arrival_day_time_window",
-                        message="首日活动与航班抵达时间冲突，需要按抵达时间裁剪行程。",
-                        retryable=True,
-                        relaxable=False,
-                        evidence={
-                            "plan_id": plan.get("plan_id"),
-                            "arrival_time": (flight.get("outbound") or {}).get("arrival_time"),
-                            "blocked_activities": [item.get("name") for item in blocked],
-                        },
-                    )
+        for item in result.get("violations") or []:
+            evidence = dict(item.get("evidence") or {})
+            evidence["plan_id"] = plan.get("plan_id")
+            if item.get("constraint_key") == "arrival_day_time_window":
+                evidence["arrival_time"] = (flight.get("outbound") or {}).get("arrival_time")
+            if item.get("constraint_key") == "return_day_time_window":
+                evidence["return_departure_time"] = (flight.get("return") or {}).get("departure_time")
+            violations.append(
+                Violation(
+                    type=item.get("type") or "time_violation",
+                    component=item.get("component") or "itinerary",
+                    severity=item.get("severity") or "hard",
+                    affected_state=item.get("affected_state") or "itinerary_state",
+                    suggested_agent=item.get("suggested_agent") or "ItineraryAgent",
+                    constraint_key=item.get("constraint_key") or "time_window",
+                    message=item.get("message") or "行程与航班时间窗冲突。",
+                    retryable=bool(item.get("retryable", True)),
+                    relaxable=bool(item.get("relaxable", False)),
+                    evidence=evidence,
                 )
-        if return_departure:
-            blocked = []
-            for item in last_day.get("activities", []):
-                slot_start = self._slot_start_hour(item.get("time_slot"))
-                duration = float(item.get("duration_hours") or 2)
-                airport_buffer = 2.0
-                if slot_start + duration + airport_buffer > return_departure.hour + return_departure.minute / 60:
-                    blocked.append(item)
-            if blocked:
-                violations.append(
-                    Violation(
-                        type="time_violation",
-                        component="itinerary",
-                        severity="hard",
-                        affected_state="itinerary_state",
-                        suggested_agent="ItineraryAgent",
-                        constraint_key="return_day_time_window",
-                        message="末日活动与返程航班时间冲突，需要按返程时间裁剪行程。",
-                        retryable=True,
-                        relaxable=False,
-                        evidence={
-                            "plan_id": plan.get("plan_id"),
-                            "return_departure_time": (flight.get("return") or {}).get("departure_time"),
-                            "blocked_activities": [item.get("name") for item in blocked],
-                        },
-                    )
-                )
+            )
         return violations
-
-    @staticmethod
-    def _slot_start_hour(slot: Any) -> float:
-        mapping = {"morning": 9.0, "afternoon": 14.0, "evening": 19.0}
-        return mapping.get(str(slot or "").lower(), 10.0)
 
     def _rank_plan(self, plan: dict[str, Any], constraints: dict[str, Any]) -> dict[str, Any]:
         budget_score = self._budget_score(plan.get("budget") or {})

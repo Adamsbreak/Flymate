@@ -15,6 +15,7 @@ from tools.places_search import search_places
 from tools.amap_api import amap_ready, geocode_address_amap
 
 from langgraph_travel.cache import cache_key, tool_cache
+from langgraph_travel.planner.feasibility import allowed_slots_for_day
 
 
 class DomesticFlightAPIAdapter:
@@ -366,27 +367,7 @@ class DomesticItineraryAPIAdapter:
 
     @staticmethod
     def _allowed_slots(day: int, days: int, arrival_time: str | None, return_time: str | None) -> list[str]:
-        slots = ["morning", "afternoon", "evening"]
-        if day == 1:
-            arrival = _parse_datetime(arrival_time)
-            if arrival:
-                if arrival.hour >= 18:
-                    slots = []
-                elif arrival.hour >= 13:
-                    slots = ["evening"]
-                elif arrival.hour >= 10:
-                    slots = ["afternoon", "evening"]
-        if day == days:
-            ret = _parse_datetime(return_time)
-            if ret:
-                return_hour = ret.hour + ret.minute / 60
-                if return_hour < 13:
-                    slots = []
-                elif return_hour < 18:
-                    slots = [slot for slot in slots if slot == "morning"]
-                elif return_hour < 23:
-                    slots = [slot for slot in slots if slot in {"morning", "afternoon"}]
-        return slots
+        return allowed_slots_for_day(day, days, arrival_time, return_time)
 
     @staticmethod
     def _one_day(

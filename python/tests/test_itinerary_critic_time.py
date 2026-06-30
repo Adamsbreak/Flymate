@@ -3,6 +3,7 @@ from __future__ import annotations
 from langgraph_travel.adapters.domestic import DomesticItineraryAPIAdapter
 from langgraph_travel.agents.critic_agent import CriticAgent
 from langgraph_travel.plan_assembler import PlanAssembler
+from langgraph_travel.planner.feasibility import allowed_slots_for_day, check_time_windows
 from langgraph_travel.schemas import TravelPlanState
 from models.schemas import Activity, Flight, Hotel
 
@@ -84,6 +85,43 @@ def test_critic_rejects_itinerary_conflicting_with_return_flight():
 
     assert critic["decision"] == "revise"
     assert any(item["type"] == "time_violation" and item["suggested_agent"] == "ItineraryAgent" for item in critic["violations"])
+
+
+def test_feasibility_allowed_slots_match_arrival_and_return_boundaries():
+    assert allowed_slots_for_day(1, 3, arrival_time="2026-05-01T09:00:00") == ["afternoon", "evening"]
+    assert allowed_slots_for_day(1, 3, arrival_time="2026-05-01T13:00:00") == ["evening"]
+    assert allowed_slots_for_day(1, 3, arrival_time="2026-05-01T18:00:00") == []
+    assert allowed_slots_for_day(3, 3, return_time="2026-05-03T10:00:00") == []
+    assert allowed_slots_for_day(3, 3, return_time="2026-05-03T15:00:00") == ["morning"]
+    assert allowed_slots_for_day(3, 3, return_time="2026-05-03T22:00:00") == ["morning", "afternoon"]
+
+
+def test_feasibility_and_critic_use_same_time_window_rules():
+    daily_plan = [
+        {"day": 1, "activities": [{"name": "Too Early", "time_slot": "morning", "duration_hours": 2}]},
+        {"day": 2, "activities": [{"name": "Fine", "time_slot": "afternoon", "duration_hours": 2}]},
+        {"day": 3, "activities": [{"name": "Too Late", "time_slot": "afternoon", "duration_hours": 2}]},
+    ]
+    windows = {"arrival_time": "2026-05-01T11:30:00", "return_time": "2026-05-03T15:00:00"}
+    feasibility = check_time_windows(daily_plan, windows)
+
+    assert [item["activity"] for item in feasibility["trimmed"]] == ["Too Early", "Too Late"]
+    assert feasibility["daily_plan"][0]["activities"] == []
+    assert feasibility["daily_plan"][-1]["activities"] == []
+
+    plan = {
+        "plan_id": "plan_test",
+        "flight": {
+            "outbound": {"arrival_time": windows["arrival_time"]},
+            "return": {"departure_time": windows["return_time"]},
+        },
+        "itinerary": {"daily_plan": daily_plan},
+    }
+    critic_violations = CriticAgent()._time_window_violations(plan, daily_plan)
+
+    assert [item.constraint_key for item in critic_violations] == [
+        item["constraint_key"] for item in feasibility["violations"]
+    ]
 
 
 def test_itinerary_uses_llm_queries_then_amap_candidates_and_cuts_return_day(monkeypatch):
