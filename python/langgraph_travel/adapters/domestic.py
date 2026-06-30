@@ -16,7 +16,8 @@ from tools.amap_api import amap_ready, geocode_address_amap
 
 from langgraph_travel.cache import cache_key, tool_cache
 from langgraph_travel.planner.feasibility import allowed_slots_for_day
-from langgraph_travel.planner.scoring import activity_limit, avoid_activity, avoid_place, place_sort_key, select_activity
+from langgraph_travel.planner.retrieval import activity_key, retrieve_fallback_activities, retrieve_slot_candidates
+from langgraph_travel.planner.scoring import activity_limit, select_activity
 
 
 class DomesticFlightAPIAdapter:
@@ -389,60 +390,35 @@ class DomesticItineraryAPIAdapter:
         must_names = _dedupe_texts([item.get("name") for item in requirement.get("must_include") or [] if isinstance(item, dict)])
         max_activities = activity_limit(pace, requirement)
         for slot in allowed_slots:
-            candidates: list[Activity] = []
-            for interest in interests[:6]:
-                try:
-                    batch = tool_cache.get_or_set(
-                        cache_key("activity", city=city, interest=interest, slot=slot, areas=",".join(area_keywords[:3])),
-                        lambda interest=interest, slot=slot: search_activities(
-                            city=city,
-                            interests=[interest],
-                            slot=slot,
-                            limit=5,
-                            area_keywords=area_keywords,
-                        ),
-                    )
-                except Exception:
-                    batch = []
-                candidates.extend(
-                    activity
-                    for activity in batch
-                    if _activity_key(activity) not in used_activity_keys and not avoid_activity(activity, avoid_terms)
-                )
+            candidates = retrieve_slot_candidates(
+                city=city,
+                interests=interests,
+                slot=slot,
+                area_keywords=area_keywords,
+                used_activity_keys=used_activity_keys,
+                avoid_terms=avoid_terms,
+                search_activities_fn=search_activities,
+            )
             selected = select_activity(candidates, slot, interests, must_names, activities[-1] if activities else None)
             if selected:
-                used_activity_keys.add(_activity_key(selected))
+                used_activity_keys.add(activity_key(selected))
                 activities.append(selected)
             if len(activities) >= max_activities:
                 break
 
         if not activities and allowed_slots:
             fallback_slot = allowed_slots[0]
-            places = tool_cache.get_or_set(
-                cache_key("places", city=city, query=f"{city}热门景点", limit=5),
-                lambda: search_places(query=f"{city}热门景点", city=city, limit=5),
+            fallback_activities = retrieve_fallback_activities(
+                city=city,
+                slot=fallback_slot,
+                limit=max_activities,
+                used_activity_keys=used_activity_keys,
+                avoid_terms=avoid_terms,
+                search_places_fn=search_places,
             )
-            for place in sorted(places, key=place_sort_key):
-                key = f"{place.get('name')}|{place.get('address')}"
-                if key in used_activity_keys:
-                    continue
-                if avoid_place(place, avoid_terms):
-                    continue
-                used_activity_keys.add(key)
-                activities.append(
-                    Activity(
-                        name=str(place.get("name") or "城市漫步"),
-                        category="sightseeing",
-                        address=str(place.get("address") or ""),
-                        district=str(place.get("adname") or ""),
-                        latitude=place.get("latitude"),
-                        longitude=place.get("longitude"),
-                        provider="amap_place_fallback",
-                        time_slot=fallback_slot,
-                    )
-                )
-                if len(activities) >= max_activities:
-                    break
+            for activity in fallback_activities:
+                used_activity_keys.add(activity_key(activity))
+            activities.extend(fallback_activities)
 
         return {
             "day": day,
@@ -509,7 +485,3 @@ def _parse_datetime(value: str | None) -> datetime | None:
         return datetime.fromisoformat(text.replace("Z", "+00:00")).replace(tzinfo=None)
     except ValueError:
         return None
-
-
-def _activity_key(activity: Activity) -> str:
-    return f"{activity.name}|{activity.address}"
