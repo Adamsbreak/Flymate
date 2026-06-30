@@ -15,9 +15,9 @@ def estimate_budget(
     people_count = max(people_count, 1)
     flight = float(flight_state.get("selected_total_price") or 0)
     hotel = float(hotel_state.get("selected_total_price") or hotel_state.get("estimated_total_price") or 0)
-    tickets = float(itinerary_state.get("estimated_ticket_cost") or days * people_count * 80)
-    local_transport = float(itinerary_state.get("estimated_local_transport_cost") or days * people_count * 45)
-    food = float(itinerary_state.get("estimated_food_cost") or days * people_count * 120)
+    tickets = _cost_or_default(itinerary_state, "estimated_ticket_cost", days * people_count * 80)
+    local_transport = _cost_or_default(itinerary_state, "estimated_local_transport_cost", days * people_count * 45)
+    food = _cost_or_default(itinerary_state, "estimated_food_cost", days * people_count * 120)
     total = flight + hotel + tickets + local_transport + food
     budget = float(budget_total or 0)
     status = "unknown_budget" if budget <= 0 else ("within_budget" if total <= budget else "over_budget")
@@ -34,3 +34,10 @@ def estimate_budget(
             "buffer": round((budget - total), 2) if budget else None,
         },
     }
+
+
+def _cost_or_default(source: dict, key: str, default: float) -> float:
+    value = source.get(key)
+    if value in (None, ""):
+        return float(default)
+    return float(value)

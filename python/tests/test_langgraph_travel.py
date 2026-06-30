@@ -201,6 +201,23 @@ def test_scoring_functions_are_stable():
     budget = estimate_budget(5000, 2, 4, 3, {"selected_total_price": 2000}, {"selected_total_price": 1200}, {})
     assert budget["status"] in {"within_budget", "over_budget"}
 
+    explicit_zero = estimate_budget(
+        5000,
+        2,
+        4,
+        3,
+        {"selected_total_price": 2000},
+        {"selected_total_price": 1200},
+        {
+            "estimated_ticket_cost": 0,
+            "estimated_local_transport_cost": 0,
+            "estimated_food_cost": 0,
+        },
+    )
+    assert explicit_zero["breakdown"]["tickets"] == 0
+    assert explicit_zero["breakdown"]["local_transport"] == 0
+    assert explicit_zero["breakdown"]["food"] == 0
+
 
 def test_hotel_requirement_routes_search_filters_and_ranking():
     parser = ContextParser()
