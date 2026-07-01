@@ -501,6 +501,70 @@ def test_budget_overrun_can_be_repaired_by_candidate_pool():
     assert critic["selected_plan_id"] in {"plan_cheaper", "plan_hotel_alternative"}
 
 
+def test_critic_routes_spread_itinerary_to_itinerary_revision():
+    itinerary = {
+        "daily_plan": [
+            {"day": 1, "activities": []},
+            {
+                "day": 2,
+                "activities": [{"name": "A", "time_slot": "afternoon"}, {"name": "B", "time_slot": "evening"}],
+                "route_summary": {"status": "ok", "compactness": "spread", "max_span_km": 18.5, "coordinate_coverage": 1.0},
+            },
+            {"day": 3, "activities": []},
+        ],
+        "estimated_ticket_cost": 0,
+        "estimated_local_transport_cost": 80,
+        "estimated_food_cost": 300,
+    }
+    state = _state_with_plan(
+        flights=[_flight_candidate("flight_001", 1200)],
+        hotels=[_hotel_candidate("hotel_001", 400, 88)],
+        itinerary=itinerary,
+        budget=6000,
+    )
+    assembly = PlanAssembler().assemble(state)
+    state.active.candidate_plans = assembly["candidate_plans"]
+
+    output = CriticAgent().run({"active": state.active.model_dump(), "revision_round": 0, "max_revision_rounds": 3})
+    critic = output.proposals[0].patch["critic_result"]
+    tasks = RevisionRouter().route(state, critic)
+
+    assert critic["decision"] == "revise"
+    assert any(item["constraint_key"] == "route_compactness" for item in critic["violations"])
+    assert tasks and tasks[0].target_agent == "itinerary"
+
+
+def test_critic_uses_compact_route_summary_in_geo_score():
+    compact_itinerary = {
+        "daily_plan": [
+            {"day": 1, "activities": []},
+            {
+                "day": 2,
+                "activities": [{"name": "A", "time_slot": "afternoon"}, {"name": "B", "time_slot": "evening"}],
+                "route_summary": {"status": "ok", "compactness": "compact", "max_span_km": 2.0, "coordinate_coverage": 1.0},
+            },
+            {"day": 3, "activities": []},
+        ],
+        "estimated_ticket_cost": 0,
+        "estimated_local_transport_cost": 30,
+        "estimated_food_cost": 300,
+    }
+    state = _state_with_plan(
+        flights=[_flight_candidate("flight_001", 1200)],
+        hotels=[_hotel_candidate("hotel_001", 400, 88, distance=1.0)],
+        itinerary=compact_itinerary,
+        budget=6000,
+    )
+    assembly = PlanAssembler().assemble(state)
+    state.active.candidate_plans = assembly["candidate_plans"]
+
+    output = CriticAgent().run({"active": state.active.model_dump(), "revision_round": 0, "max_revision_rounds": 3})
+    critic = output.proposals[0].patch["critic_result"]
+
+    assert critic["decision"] == "accept"
+    assert critic["ranking"][0]["score_breakdown"]["geo_compactness"] >= 85
+
+
 def test_all_candidates_fail_routes_revision_then_accepts_after_hotel_fix():
     bad = _state_with_plan(
         flights=[_flight_candidate("flight_001", 1200)],

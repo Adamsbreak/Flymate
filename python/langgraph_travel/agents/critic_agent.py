@@ -162,6 +162,7 @@ class CriticAgent:
 
         daily_plan = ((plan.get("itinerary") or {}).get("daily_plan") or [])
         violations.extend(self._time_window_violations(plan, daily_plan))
+        violations.extend(self._route_compactness_violations(plan, daily_plan))
         for day in daily_plan:
             if len(day.get("activities", [])) > 4:
                 violations.append(
@@ -179,6 +180,36 @@ class CriticAgent:
                     )
                 )
         return {"plan": plan, "violations": violations}
+
+    def _route_compactness_violations(self, plan: dict[str, Any], daily_plan: list[dict[str, Any]]) -> list[Violation]:
+        violations: list[Violation] = []
+        for day in daily_plan:
+            summary = day.get("route_summary") or {}
+            compactness = str(summary.get("compactness") or "")
+            max_span = _to_float(summary.get("max_span_km"))
+            if compactness != "spread" and (max_span is None or max_span <= 12):
+                continue
+            violations.append(
+                Violation(
+                    type="geo_compactness_issue",
+                    component="itinerary",
+                    severity="medium",
+                    affected_state="itinerary_state",
+                    suggested_agent="ItineraryAgent",
+                    constraint_key="route_compactness",
+                    message=f"第 {day.get('day')} 天行程点跨度过大，建议按同一区域或住处附近重新收拢。",
+                    retryable=True,
+                    relaxable=True,
+                    evidence={
+                        "plan_id": plan.get("plan_id"),
+                        "day": day.get("day"),
+                        "compactness": compactness or "unknown",
+                        "max_span_km": max_span,
+                        "route_summary": summary,
+                    },
+                )
+            )
+        return violations
 
     def _time_window_violations(self, plan: dict[str, Any], daily_plan: list[dict[str, Any]]) -> list[Violation]:
         flight = plan.get("flight") or {}
@@ -216,7 +247,7 @@ class CriticAgent:
     def _rank_plan(self, plan: dict[str, Any], constraints: dict[str, Any]) -> dict[str, Any]:
         budget_score = self._budget_score(plan.get("budget") or {})
         time_score = self._time_score(plan.get("flight") or {})
-        geo_score = self._geo_score(plan.get("hotel") or {})
+        geo_score = self._geo_score(plan)
         preference_score = self._preference_score(plan)
         data_score = self._data_reliability_score(plan)
         comfort = self._comfort_score(plan)
@@ -323,14 +354,43 @@ class CriticAgent:
                 score -= 8
         return max(0.0, score)
 
-    @staticmethod
-    def _geo_score(hotel: dict[str, Any]) -> float:
+    def _geo_score(self, plan: dict[str, Any]) -> float:
+        hotel = plan.get("hotel") or {}
+        route_score = self._route_score((plan.get("itinerary") or {}).get("daily_plan") or [])
         if not hotel:
-            return 0.0
+            return route_score
         distance = hotel.get("distance_to_anchor_km")
         if distance is None:
             distance = ((hotel.get("hotel") or {}).get("distance_to_center_km") or 5.0)
-        return max(20.0, 100.0 - float(distance) * 12.0)
+        hotel_score = max(20.0, 100.0 - float(distance) * 12.0)
+        if route_score <= 0:
+            return hotel_score
+        return 0.55 * hotel_score + 0.45 * route_score
+
+    @staticmethod
+    def _route_score(daily_plan: list[dict[str, Any]]) -> float:
+        summaries = [day.get("route_summary") or {} for day in daily_plan if day.get("route_summary")]
+        if not summaries:
+            return 65.0
+        scores = []
+        for summary in summaries:
+            compactness = str(summary.get("compactness") or "unknown")
+            if compactness == "compact":
+                score = 95.0
+            elif compactness == "moderate":
+                score = 78.0
+            elif compactness == "spread":
+                score = 42.0
+            else:
+                score = 62.0
+            coverage = _to_float(summary.get("coordinate_coverage"))
+            if coverage is not None:
+                score -= max(0.0, 1.0 - coverage) * 18.0
+            max_span = _to_float(summary.get("max_span_km"))
+            if max_span is not None and max_span > 12:
+                score -= min(max_span - 12.0, 20.0)
+            scores.append(max(20.0, min(score, 100.0)))
+        return sum(scores) / len(scores)
 
     @staticmethod
     def _preference_score(plan: dict[str, Any]) -> float:
@@ -386,4 +446,13 @@ def _parse_dt(value: Any) -> datetime | None:
     try:
         return datetime.fromisoformat(text.replace("Z", "+00:00")).replace(tzinfo=None)
     except ValueError:
+        return None
+
+
+def _to_float(value: Any) -> float | None:
+    if value in (None, ""):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
         return None
