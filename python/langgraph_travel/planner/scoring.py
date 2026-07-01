@@ -13,12 +13,13 @@ def select_activity(
     interests: list[str],
     must_names: list[str],
     previous: Activity | None = None,
+    anchors: list[dict[str, float]] | None = None,
 ) -> Activity | None:
     if not candidates:
         return None
     selected = sorted(
         candidates,
-        key=lambda activity: activity_sort_key(activity, slot, interests, must_names, previous),
+        key=lambda activity: activity_sort_key(activity, slot, interests, must_names, previous, anchors),
     )[0]
     updates: dict[str, object] = {}
     if not selected.time_slot:
@@ -27,6 +28,11 @@ def select_activity(
         distance = round(haversine_km(float(previous.latitude), float(previous.longitude), float(selected.latitude), float(selected.longitude)), 2)
         updates["travel_distance_km"] = distance
         updates["travel_time_minutes"] = max(5, int(distance * 8))
+    elif _has_coordinates(selected):
+        anchor_distance = nearest_anchor_distance_km(selected, anchors or [])
+        if anchor_distance is not None:
+            updates["travel_distance_km"] = round(anchor_distance, 2)
+            updates["travel_time_minutes"] = max(5, int(anchor_distance * 8))
     return selected.model_copy(update=updates) if updates else selected
 
 
@@ -36,8 +42,9 @@ def activity_sort_key(
     interests: list[str],
     must_names: list[str],
     previous: Activity | None = None,
+    anchors: list[dict[str, float]] | None = None,
 ) -> tuple[float, str]:
-    score = score_activity(activity, slot, interests, must_names, previous)
+    score = score_activity(activity, slot, interests, must_names, previous, anchors)
     return (-round(score, 4), stable_hash(f"{activity.name}|{activity.address}|{activity.provider}"))
 
 
@@ -47,6 +54,7 @@ def score_activity(
     interests: list[str],
     must_names: list[str],
     previous: Activity | None = None,
+    anchors: list[dict[str, float]] | None = None,
 ) -> float:
     score = 0.0
     text = activity_text(activity)
@@ -54,8 +62,17 @@ def score_activity(
     if str(activity.time_slot or slot).lower() == slot:
         score += 8.0
     score += float(activity.rating or 0) * 2.0
-    if any(normal_text(name) and normal_text(name) in normalized_text for name in must_names):
-        score += 80.0
+    normalized_name = normal_text(activity.name)
+    for name in must_names:
+        normalized_must = normal_text(name)
+        if not normalized_must:
+            continue
+        if normalized_name == normalized_must:
+            score += 120.0
+            break
+        if normalized_must in normalized_text:
+            score += 80.0
+            break
     for index, interest in enumerate(interests[:6]):
         if normal_text(interest) and normal_text(interest) in normalized_text:
             score += max(3.0, 12.0 - index)
@@ -66,6 +83,10 @@ def score_activity(
     if previous and _has_coordinates(previous) and _has_coordinates(activity):
         distance = haversine_km(float(previous.latitude), float(previous.longitude), float(activity.latitude), float(activity.longitude))
         score -= min(distance, 20.0) * 1.5
+    elif _has_coordinates(activity):
+        anchor_distance = nearest_anchor_distance_km(activity, anchors or [])
+        if anchor_distance is not None:
+            score -= min(anchor_distance, 25.0)
     return score
 
 
@@ -126,6 +147,19 @@ def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
     dlng = radians(lng2 - lng1)
     a = sin(dlat / 2) ** 2 + cos(radians(lat1)) * cos(radians(lat2)) * sin(dlng / 2) ** 2
     return 2 * radius_km * asin(sqrt(a))
+
+
+def nearest_anchor_distance_km(activity: Activity, anchors: list[dict[str, float]]) -> float | None:
+    if not anchors or not _has_coordinates(activity):
+        return None
+    distances = []
+    for anchor in anchors:
+        lat = anchor.get("latitude")
+        lng = anchor.get("longitude")
+        if lat is None or lng is None:
+            continue
+        distances.append(haversine_km(float(lat), float(lng), float(activity.latitude), float(activity.longitude)))
+    return min(distances) if distances else None
 
 
 def _has_coordinates(activity: Activity) -> bool:

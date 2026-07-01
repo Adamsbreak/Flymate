@@ -16,6 +16,16 @@ def test_scoring_prefers_must_include_over_provider_order_and_rating():
     assert selected.name == "宽窄巷子"
 
 
+def test_scoring_prefers_exact_must_include_over_expanded_query_match():
+    exact = Activity(name="宽窄巷子", category="sightseeing", rating=8.0, price=0, time_slot="morning")
+    expanded = Activity(name="宽窄巷子 美食 小吃安静街区", category="sightseeing", rating=9.8, price=0, time_slot="morning")
+
+    selected = select_activity([expanded, exact], "morning", ["宽窄巷子 美食 小吃"], ["宽窄巷子"])
+
+    assert selected is not None
+    assert selected.name == "宽窄巷子"
+
+
 def test_scoring_penalizes_backtracking_when_coordinates_exist():
     previous = Activity(name="起点", latitude=30.0, longitude=104.0)
     near = Activity(name="Near", rating=8.8, latitude=30.01, longitude=104.01, time_slot="afternoon")
@@ -26,6 +36,22 @@ def test_scoring_penalizes_backtracking_when_coordinates_exist():
     selected = select_activity([far, near], "afternoon", ["景点"], [], previous)
     assert selected is not None
     assert selected.name == "Near"
+    assert selected.travel_time_minutes > 0
+
+
+def test_scoring_prefers_activity_near_anchor_for_first_stop():
+    near = Activity(name="Near anchor", rating=8.0, latitude=30.01, longitude=104.01, time_slot="morning")
+    far = Activity(name="Far anchor", rating=8.5, latitude=31.0, longitude=105.0, time_slot="morning")
+    anchors = [{"latitude": 30.0, "longitude": 104.0}]
+
+    assert score_activity(near, "morning", ["景点"], [], anchors=anchors) > score_activity(
+        far, "morning", ["景点"], [], anchors=anchors
+    )
+
+    selected = select_activity([far, near], "morning", ["景点"], [], anchors=anchors)
+    assert selected is not None
+    assert selected.name == "Near anchor"
+    assert selected.travel_distance_km > 0
     assert selected.travel_time_minutes > 0
 
 

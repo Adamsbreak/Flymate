@@ -99,6 +99,7 @@ def plan_day(
     requirement = preferences.get("itinerary_requirement") or {}
     avoid_terms = _dedupe_texts((preferences.get("avoid") or []) + (requirement.get("avoid") or []))
     must_names = _dedupe_texts([item.get("name") for item in requirement.get("must_include") or [] if isinstance(item, dict)])
+    anchors = _coordinate_anchors(preferences)
     max_activities = activity_limit(pace, requirement)
     activities: list[Activity] = []
 
@@ -112,7 +113,7 @@ def plan_day(
             avoid_terms=avoid_terms,
             search_activities_fn=search_activities_fn,
         )
-        selected = select_activity(candidates, slot, interests, must_names, activities[-1] if activities else None)
+        selected = select_activity(candidates, slot, interests, must_names, activities[-1] if activities else None, anchors)
         if selected:
             used_activity_keys.add(activity_key(selected))
             activities.append(selected)
@@ -149,3 +150,30 @@ def _dedupe_texts(values: list[Any]) -> list[str]:
         if text and text not in result:
             result.append(text)
     return result
+
+
+def _coordinate_anchors(preferences: dict[str, Any]) -> list[dict[str, float]]:
+    anchors: list[dict[str, float]] = []
+    raw_values: list[Any] = []
+    for key in ["hotel_anchor", "anchor", "geo_anchor"]:
+        if preferences.get(key):
+            raw_values.append(preferences[key])
+    raw_values.extend(preferences.get("geo_anchor_coords") or [])
+
+    requirement = preferences.get("itinerary_requirement") or {}
+    raw_values.extend(requirement.get("geo_anchor_coords") or [])
+
+    for value in raw_values:
+        if not isinstance(value, dict):
+            continue
+        lat = value.get("latitude", value.get("lat"))
+        lng = value.get("longitude", value.get("lng"))
+        if lat is None or lng is None:
+            continue
+        try:
+            anchor = {"latitude": float(lat), "longitude": float(lng)}
+        except (TypeError, ValueError):
+            continue
+        if anchor not in anchors:
+            anchors.append(anchor)
+    return anchors

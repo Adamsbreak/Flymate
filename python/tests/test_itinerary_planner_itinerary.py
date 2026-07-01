@@ -65,6 +65,32 @@ def test_plan_day_uses_fallback_when_provider_pool_empty():
     assert result["activities"][0]["provider"] == "amap_place_fallback"
 
 
+def test_plan_day_uses_hotel_anchor_for_first_stop_compactness():
+    tool_cache.clear()
+
+    def fake_search_activities(**kwargs):
+        return [
+            Activity(name="远处高分景点", rating=9.2, latitude=31.0, longitude=105.0, time_slot=kwargs["slot"]),
+            Activity(name="酒店附近景点", rating=8.0, latitude=30.01, longitude=104.01, time_slot=kwargs["slot"]),
+        ]
+
+    result = plan_day(
+        city="成都",
+        day=1,
+        interests=["景点"],
+        pace="轻松",
+        allowed_slots=["morning"],
+        used_activity_keys=set(),
+        preferences={"hotel_anchor": {"latitude": 30.0, "longitude": 104.0}},
+        search_activities_fn=fake_search_activities,
+        search_places_fn=lambda **kwargs: [],
+    )
+
+    assert result["activities"][0]["name"] == "酒店附近景点"
+    assert result["activities"][0]["travel_distance_km"] > 0
+    assert result["activities"][0]["travel_time_minutes"] > 0
+
+
 def test_plan_itinerary_orchestrates_days_time_windows_and_dedupes():
     tool_cache.clear()
     calls = []
