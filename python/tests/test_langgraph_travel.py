@@ -62,6 +62,16 @@ def test_context_parser_initial_and_update():
     assert "HotelAgent" in update.affected_agents
 
 
+def test_context_parser_day_ordinal_does_not_override_trip_length():
+    parser = ContextParser()
+
+    update = parser.parse("第二天别太累，路线紧凑一点")
+
+    assert update.event_type == "constraint_update"
+    assert all(item["field"] != "constraints.days" for item in update.updates)
+    assert "days" not in update.parsed_constraints
+
+
 def test_state_manager_and_context_builder():
     parser = ContextParser()
     manager = StateManager()

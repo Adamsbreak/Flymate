@@ -19,7 +19,7 @@ class ContextParser:
     def parse(self, message: str, structured: dict[str, Any] | None = None) -> ParsedEvent:
         structured = structured or {}
         message = str(message or structured.get("request") or "").strip()
-        is_update = bool(re.search(r"改成|调整|便宜|贵|换|不要|增加|减少|预算", message)) and not re.search(r"我想|帮我规划|从.*去", message)
+        is_update = bool(re.search(r"改成|调整|便宜|贵|换|不要|别|增加|减少|预算|路线|紧凑|轻松|太累|太赶|第[一二两三四五六七八九十\d]+天", message)) and not re.search(r"我想|帮我规划|从.*去", message)
         constraints: dict[str, Any] = {}
         preferences: dict[str, Any] = {}
         updates: list[dict[str, Any]] = []
@@ -102,7 +102,7 @@ class ContextParser:
             result["start_date"] = _normalize_date(dates[0])
         if len(dates) >= 2:
             result["end_date"] = _normalize_date(dates[1])
-        day_match = re.search(r"(\d+|[一二两三四五六七八九十])\s*天", message)
+        day_match = re.search(r"(?<!第)(\d+|[一二两三四五六七八九十])\s*天", message)
         if day_match:
             days = _to_int(day_match.group(1))
             result["days"] = days
