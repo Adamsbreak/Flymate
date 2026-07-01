@@ -163,7 +163,35 @@ def test_itinerary_agent_consumes_itinerary_requirement_and_revision_task():
     assert patch["estimated_local_transport_cost"] == 30
     assert patch["estimated_food_cost"] == 160
     assert patch["cost_estimate_quality"]["tickets"] == "provider_price"
+    assert patch["cost_estimate_quality"]["local_transport"] == "route_minutes_estimate"
     assert patch["cost_estimate_quality"]["food"] == "rule_of_thumb_by_daypart"
+
+
+def test_itinerary_agent_estimates_local_transport_without_route_minutes():
+    class FakeItineraryAdapter:
+        def generate_itinerary(self, **kwargs):
+            return {
+                "daily_plan": [
+                    {"day": 1, "activities": [{"name": "A", "time_slot": "morning", "price": 0}]},
+                    {"day": 2, "activities": []},
+                    {"day": 3, "activities": [{"name": "B", "time_slot": "evening", "price": 0}]},
+                ],
+                "raw": {},
+            }
+
+    context = {
+        "constraints": {"destination_city": "成都", "days": 3, "people_count": 2},
+        "preferences": {"interests": ["景点"]},
+        "hotel_summary": {},
+        "flight_summary": {},
+        "task": {},
+    }
+
+    output = ItineraryAgent(adapter=FakeItineraryAdapter()).run(context)
+    patch = output.proposals[0].patch
+
+    assert patch["estimated_local_transport_cost"] == 180
+    assert patch["cost_estimate_quality"]["local_transport"] == "rule_of_thumb_by_active_day"
 
 
 def test_hotel_agent_exposes_selected_hotel_anchor():

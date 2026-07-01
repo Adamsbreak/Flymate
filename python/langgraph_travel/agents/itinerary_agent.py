@@ -165,7 +165,7 @@ def _estimate_itinerary_costs(daily_plan: list[dict[str, Any]], people_count: in
         if activity.get("travel_from_prev_minutes", activity.get("travel_time_minutes")) not in (None, "")
     ]
     tickets = round(sum(ticket_prices) * max(people_count, 1), 2)
-    local_transport = round(sum(minutes for minutes in travel_minutes if minutes > 0) * 1.5 * max(people_count, 1), 2)
+    local_transport, local_transport_quality = _estimate_local_transport_cost(daily_plan, travel_minutes, people_count)
     food = _estimate_food_cost(daily_plan, people_count)
     return {
         "tickets": tickets,
@@ -173,10 +173,26 @@ def _estimate_itinerary_costs(daily_plan: list[dict[str, Any]], people_count: in
         "food": food,
         "quality": {
             "tickets": "provider_price" if ticket_prices else "missing_price",
-            "local_transport": "route_minutes_estimate" if travel_minutes else "missing_route_minutes",
+            "local_transport": local_transport_quality,
             "food": "rule_of_thumb_by_daypart" if food > 0 else "missing_food_context",
         },
     }
+
+
+def _estimate_local_transport_cost(
+    daily_plan: list[dict[str, Any]],
+    travel_minutes: list[float],
+    people_count: int,
+) -> tuple[float, str]:
+    people = max(people_count, 1)
+    positive_minutes = [minutes for minutes in travel_minutes if minutes > 0]
+    if positive_minutes:
+        return round(sum(positive_minutes) * 1.5 * people, 2), "route_minutes_estimate"
+
+    active_days = sum(1 for day in daily_plan if any(isinstance(activity, dict) for activity in (day.get("activities") or [])))
+    if active_days:
+        return round(active_days * people * 45.0, 2), "rule_of_thumb_by_active_day"
+    return 0.0, "missing_route_context"
 
 
 def _estimate_food_cost(daily_plan: list[dict[str, Any]], people_count: int) -> float:
