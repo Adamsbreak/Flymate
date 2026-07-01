@@ -91,6 +91,55 @@ def test_plan_day_uses_hotel_anchor_for_first_stop_compactness():
     assert result["activities"][0]["travel_time_minutes"] > 0
 
 
+def test_plan_day_reports_route_summary_for_compact_geo_day():
+    tool_cache.clear()
+
+    def fake_search_activities(**kwargs):
+        slot = kwargs["slot"]
+        if slot == "morning":
+            return [
+                Activity(
+                    name="酒店附近早餐街",
+                    district="锦江区",
+                    rating=8.5,
+                    latitude=30.000,
+                    longitude=104.000,
+                    time_slot=slot,
+                )
+            ]
+        return [
+            Activity(
+                name="附近博物馆",
+                district="锦江区",
+                rating=8.3,
+                latitude=30.010,
+                longitude=104.010,
+                time_slot=slot,
+            )
+        ]
+
+    result = plan_day(
+        city="成都",
+        day=1,
+        interests=["城市漫步"],
+        pace="轻松",
+        allowed_slots=["morning", "afternoon"],
+        used_activity_keys=set(),
+        preferences={},
+        search_activities_fn=fake_search_activities,
+        search_places_fn=lambda **kwargs: [],
+    )
+
+    assert result["main_area"] == "锦江区"
+    assert result["route_summary"]["status"] == "ok"
+    assert result["route_summary"]["coordinate_coverage"] == 1.0
+    assert result["route_summary"]["compactness"] == "compact"
+    assert result["route_summary"]["max_span_km"] > 0
+    assert result["route_summary"]["total_travel_distance_km"] > 0
+    assert result["route_summary"]["total_travel_time_minutes"] > 0
+    assert result["route_summary"]["center"]["latitude"] == 30.005
+
+
 def test_plan_itinerary_orchestrates_days_time_windows_and_dedupes():
     tool_cache.clear()
     calls = []
@@ -137,6 +186,30 @@ def test_plan_itinerary_orchestrates_days_time_windows_and_dedupes():
     assert result["daily_plan"][1]["notes"] == ["已考虑返程时间：2026-07-11 16:00"]
     assert calls[0]["interests"] == ["春熙路"]
     assert calls[0]["area_keywords"] == ["春熙路", "锦江区"]
+
+
+def test_plan_itinerary_preserves_must_include_when_interest_brief_expands_queries():
+    tool_cache.clear()
+    calls = []
+
+    def fake_search_activities(**kwargs):
+        calls.append(kwargs)
+        query = (kwargs.get("interests") or [""])[0]
+        return [Activity(name=query, rating=8.0, price=0, time_slot=kwargs["slot"])]
+
+    result = plan_itinerary(
+        city="成都",
+        days=1,
+        interests=["城市漫步"],
+        pace="轻松",
+        preferences={"itinerary_requirement": {"must_include": [{"name": "宽窄巷子"}]}},
+        interest_brief={"source": "llm", "poi_queries": ["宽窄巷子附近小吃安静街区"]},
+        search_activities_fn=fake_search_activities,
+        search_places_fn=lambda **kwargs: [],
+    )
+
+    assert calls[0]["interests"] == ["宽窄巷子"]
+    assert result["daily_plan"][0]["activities"][0]["name"] == "宽窄巷子"
 
 
 def test_plan_itinerary_uses_rule_fallback_without_interest_brief():

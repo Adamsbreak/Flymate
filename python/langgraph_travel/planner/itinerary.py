@@ -12,7 +12,7 @@ from langgraph_travel.planner.retrieval import (
     retrieve_fallback_activities,
     retrieve_slot_candidates,
 )
-from langgraph_travel.planner.scoring import activity_limit, select_activity
+from langgraph_travel.planner.scoring import activity_limit, haversine_km, select_activity
 
 
 def plan_itinerary(
@@ -38,7 +38,9 @@ def plan_itinerary(
     preferences = preferences or {}
     interest_brief = interest_brief or {}
     total_days = max(int(days or 1), 1)
-    keywords = _dedupe_texts(interest_brief.get("poi_queries") or interests or ["本地美食", "热门景点"])
+    requirement = preferences.get("itinerary_requirement") or {}
+    must_names = [item.get("name") for item in requirement.get("must_include") or [] if isinstance(item, dict)]
+    keywords = _dedupe_texts(must_names + interests + (interest_brief.get("poi_queries") or []) or ["本地美食", "热门景点"])
     area_keywords = _dedupe_texts(interest_brief.get("area_queries") or [])
     if hotel_area:
         keywords = _dedupe_texts([hotel_area] + keywords)
@@ -133,12 +135,14 @@ def plan_day(
             used_activity_keys.add(activity_key(activity))
         activities.extend(fallback_activities)
 
+    planned_activities = activities[:max_activities]
     return {
         "day": day,
         "city": city,
-        "main_area": (activities[0].district if activities else "") or city,
+        "main_area": _main_area(planned_activities, city),
         "pace": pace or "轻松",
-        "activities": [activity.model_dump() for activity in activities[:max_activities]],
+        "activities": [activity.model_dump() for activity in planned_activities],
+        "route_summary": _route_summary(planned_activities),
         "notes": [],
     }
 
@@ -177,3 +181,68 @@ def _coordinate_anchors(preferences: dict[str, Any]) -> list[dict[str, float]]:
         if anchor not in anchors:
             anchors.append(anchor)
     return anchors
+
+
+def _main_area(activities: list[Activity], city: str) -> str:
+    districts = [str(activity.district).strip() for activity in activities if str(activity.district).strip()]
+    if districts:
+        return max(districts, key=lambda district: (districts.count(district), -districts.index(district)))
+    return city
+
+
+def _route_summary(activities: list[Activity]) -> dict[str, Any]:
+    if not activities:
+        return {
+            "status": "empty",
+            "coordinate_coverage": 0.0,
+            "total_travel_distance_km": 0.0,
+            "total_travel_time_minutes": 0,
+            "compactness": "unknown",
+        }
+
+    total_distance = sum(float(activity.travel_distance_km or 0) for activity in activities)
+    total_minutes = sum(int(activity.travel_time_minutes or 0) for activity in activities)
+    located = [activity for activity in activities if activity.latitude is not None and activity.longitude is not None]
+    coverage = round(len(located) / len(activities), 2)
+    center = None
+    max_span_km = None
+    if located:
+        center = {
+            "latitude": round(sum(float(activity.latitude) for activity in located) / len(located), 6),
+            "longitude": round(sum(float(activity.longitude) for activity in located) / len(located), 6),
+        }
+    if len(located) >= 2:
+        spans = []
+        for index, current in enumerate(located):
+            for other in located[index + 1 :]:
+                spans.append(
+                    haversine_km(
+                        float(current.latitude),
+                        float(current.longitude),
+                        float(other.latitude),
+                        float(other.longitude),
+                    )
+                )
+        max_span_km = round(max(spans), 2) if spans else 0.0
+
+    compactness = "unknown"
+    if max_span_km is not None:
+        if max_span_km <= 5:
+            compactness = "compact"
+        elif max_span_km <= 12:
+            compactness = "moderate"
+        else:
+            compactness = "spread"
+
+    summary: dict[str, Any] = {
+        "status": "ok",
+        "coordinate_coverage": coverage,
+        "total_travel_distance_km": round(total_distance, 2),
+        "total_travel_time_minutes": total_minutes,
+        "compactness": compactness,
+    }
+    if center:
+        summary["center"] = center
+    if max_span_km is not None:
+        summary["max_span_km"] = max_span_km
+    return summary
