@@ -166,16 +166,38 @@ def _estimate_itinerary_costs(daily_plan: list[dict[str, Any]], people_count: in
     ]
     tickets = round(sum(ticket_prices) * max(people_count, 1), 2)
     local_transport = round(sum(minutes for minutes in travel_minutes if minutes > 0) * 1.5 * max(people_count, 1), 2)
+    food = _estimate_food_cost(daily_plan, people_count)
     return {
         "tickets": tickets,
         "local_transport": local_transport,
-        "food": 0.0,
+        "food": food,
         "quality": {
             "tickets": "provider_price" if ticket_prices else "missing_price",
             "local_transport": "route_minutes_estimate" if travel_minutes else "missing_route_minutes",
-            "food": "not_estimated",
+            "food": "rule_of_thumb_by_daypart" if food > 0 else "missing_food_context",
         },
     }
+
+
+def _estimate_food_cost(daily_plan: list[dict[str, Any]], people_count: int) -> float:
+    people = max(people_count, 1)
+    total_per_person = 0.0
+    for day in daily_plan:
+        activities = [activity for activity in (day.get("activities") or []) if isinstance(activity, dict)]
+        if not activities:
+            continue
+        slots = {str(activity.get("time_slot") or "").lower() for activity in activities}
+        slots.discard("")
+        if not slots:
+            total_per_person += 120.0
+            continue
+        if "morning" in slots:
+            total_per_person += 35.0
+        if "morning" in slots or "afternoon" in slots:
+            total_per_person += 45.0
+        if "afternoon" in slots or "evening" in slots:
+            total_per_person += 55.0
+    return round(total_per_person * people, 2)
 
 
 def _display_pace(value: Any) -> str:

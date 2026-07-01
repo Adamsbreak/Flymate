@@ -161,8 +161,9 @@ def test_itinerary_agent_consumes_itinerary_requirement_and_revision_task():
     assert captured["preferences"]["avoid"] == ["太赶"]
     assert patch["estimated_ticket_cost"] == 40
     assert patch["estimated_local_transport_cost"] == 30
-    assert patch["estimated_food_cost"] == 0
+    assert patch["estimated_food_cost"] == 160
     assert patch["cost_estimate_quality"]["tickets"] == "provider_price"
+    assert patch["cost_estimate_quality"]["food"] == "rule_of_thumb_by_daypart"
 
 
 def test_hotel_agent_exposes_selected_hotel_anchor():
