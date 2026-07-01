@@ -21,6 +21,9 @@ class ItineraryAgent:
         flight_summary = context.get("flight_summary") or {}
         task = context.get("task") or {}
         itinerary_preferences = _itinerary_preferences(preferences, constraints, task)
+        hotel_anchor = _hotel_anchor(hotel_summary)
+        if hotel_anchor:
+            itinerary_preferences["preferences"]["hotel_anchor"] = hotel_anchor
         itinerary = self.adapter.generate_itinerary(
             destination_city=city,
             days=days,
@@ -62,6 +65,41 @@ def _flight_time(flight_state: dict, leg: str, key: str) -> str | None:
     candidate = next((item for item in candidates if item.get("candidate_id") == selected_id), candidates[0] if candidates else {})
     leg_data = candidate.get(leg) or {}
     return leg_data.get(key)
+
+
+def _hotel_anchor(hotel_state: dict[str, Any]) -> dict[str, Any] | None:
+    explicit = _coerce_anchor(hotel_state.get("hotel_anchor"))
+    if explicit:
+        return explicit
+
+    selected_hotel = hotel_state.get("selected_hotel")
+    if isinstance(selected_hotel, dict):
+        anchor = _coerce_anchor(selected_hotel)
+        if anchor:
+            return anchor
+
+    selected_id = hotel_state.get("selected_hotel_id")
+    candidates = hotel_state.get("candidates") or []
+    candidate = next((item for item in candidates if item.get("hotel_id") == selected_id), candidates[0] if candidates else {})
+    hotel = candidate.get("hotel") if isinstance(candidate, dict) else None
+    return _coerce_anchor(hotel if isinstance(hotel, dict) else None)
+
+
+def _coerce_anchor(value: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not value:
+        return None
+    lat = value.get("latitude", value.get("lat"))
+    lng = value.get("longitude", value.get("lng"))
+    if lat is None or lng is None:
+        return None
+    try:
+        anchor = {"latitude": float(lat), "longitude": float(lng)}
+    except (TypeError, ValueError):
+        return None
+    for key in ["name", "address", "district"]:
+        if value.get(key):
+            anchor[key] = value[key]
+    return anchor
 
 
 def _itinerary_preferences(preferences: dict[str, Any], constraints: dict[str, Any], task: dict[str, Any]) -> dict[str, Any]:

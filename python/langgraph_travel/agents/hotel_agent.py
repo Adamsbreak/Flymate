@@ -74,6 +74,8 @@ class HotelAgent:
         selected = next((item for item in ranked if item.get("candidate_status") in recommendable_statuses), None)
         estimated_price = nightly_budget or 450
         selected_area = (selected["hotel"].get("district") or selected["hotel"].get("address")) if selected else None
+        selected_hotel = selected["hotel"] if selected else None
+        hotel_anchor = _hotel_anchor(selected_hotel)
         patch = {
             "recommended_strategy": "single_base",
             "recommended_area": selected_area or preferences.get("hotel_preference") or "市中心/核心商圈",
@@ -81,6 +83,8 @@ class HotelAgent:
             "rejected_candidates": rejected[:8],
             "hotel_requirement": requirement,
             "selected_hotel_id": selected["hotel_id"] if selected else None,
+            "selected_hotel": selected_hotel,
+            "hotel_anchor": hotel_anchor,
             "price_per_night": selected["hotel"]["price_per_night"] if selected else estimated_price,
             "nights": nights,
             "selected_total_price": (selected["hotel"]["price_per_night"] if selected else estimated_price) * nights * room_count,
@@ -103,3 +107,24 @@ class HotelAgent:
             proposals=[proposal],
             issues=issues,
         )
+
+
+def _hotel_anchor(hotel: dict | None) -> dict | None:
+    if not hotel:
+        return None
+    lat = hotel.get("latitude")
+    lng = hotel.get("longitude")
+    if lat is None or lng is None:
+        return None
+    try:
+        anchor = {
+            "name": hotel.get("name"),
+            "address": hotel.get("address"),
+            "latitude": float(lat),
+            "longitude": float(lng),
+        }
+        if hotel.get("district"):
+            anchor["district"] = hotel.get("district")
+        return anchor
+    except (TypeError, ValueError):
+        return None

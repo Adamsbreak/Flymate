@@ -4,6 +4,7 @@ from langgraph_travel import plan_from_request
 from langgraph_travel.adapters.domestic import DomesticFlightAPIAdapter, DomesticHotelAPIAdapter, DomesticItineraryAPIAdapter
 from langgraph_travel.agents.critic_agent import CriticAgent
 from langgraph_travel.agents.context_parser import ContextParser
+from langgraph_travel.agents.hotel_agent import HotelAgent
 from langgraph_travel.agents.itinerary_agent import ItineraryAgent
 from langgraph_travel.cache import tool_cache
 from langgraph_travel.graph import LangGraphTravelAgent, build_final_response
@@ -162,6 +163,79 @@ def test_itinerary_agent_consumes_itinerary_requirement_and_revision_task():
     assert patch["estimated_local_transport_cost"] == 30
     assert patch["estimated_food_cost"] == 0
     assert patch["cost_estimate_quality"]["tickets"] == "provider_price"
+
+
+def test_hotel_agent_exposes_selected_hotel_anchor():
+    class FakeHotelAdapter:
+        def search_hotels(self, **kwargs):
+            hotel = _hotel("中心酒店", 420, 1.0).model_copy(update={"latitude": 30.01, "longitude": 104.01})
+            return {"hotels": [hotel], "provider_result": {"status": "ok"}}
+
+    context = {
+        "constraints": {
+            "destination_city": "成都",
+            "start_date": "2026-05-01",
+            "end_date": "2026-05-03",
+            "people_count": 2,
+            "budget_total": 5000,
+        },
+        "preferences": {},
+    }
+
+    output = HotelAgent(adapter=FakeHotelAdapter()).run(context)
+    patch = output.proposals[0].patch
+
+    assert patch["selected_hotel"]["name"] == "中心酒店"
+    assert patch["hotel_anchor"] == {
+        "name": "中心酒店",
+        "address": "成都市中心",
+        "district": "中心城区",
+        "latitude": 30.01,
+        "longitude": 104.01,
+    }
+
+
+def test_itinerary_agent_passes_hotel_anchor_to_adapter_preferences():
+    captured = {}
+
+    class FakeItineraryAdapter:
+        def generate_itinerary(self, **kwargs):
+            captured.update(kwargs)
+            return {"daily_plan": [{"day": 1, "activities": [], "notes": []}], "raw": {}}
+
+    context = {
+        "constraints": {"destination_city": "成都", "days": 1, "people_count": 2},
+        "preferences": {"interests": ["美食"]},
+        "hotel_summary": {
+            "recommended_area": "锦江区",
+            "selected_hotel_id": "hotel_001",
+            "candidates": [
+                {
+                    "hotel_id": "hotel_001",
+                    "hotel": {
+                        "name": "中心酒店",
+                        "address": "成都市中心",
+                        "district": "锦江区",
+                        "latitude": 30.01,
+                        "longitude": 104.01,
+                    },
+                }
+            ],
+        },
+        "flight_summary": {},
+        "task": {},
+    }
+
+    ItineraryAgent(adapter=FakeItineraryAdapter()).run(context)
+
+    assert captured["hotel_area"] == "锦江区"
+    assert captured["preferences"]["hotel_anchor"] == {
+        "latitude": 30.01,
+        "longitude": 104.01,
+        "name": "中心酒店",
+        "address": "成都市中心",
+        "district": "锦江区",
+    }
 
 
 def test_update_with_unchanged_structured_context_does_not_rerun_flight():
