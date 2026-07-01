@@ -102,6 +102,7 @@ def plan_day(
     avoid_terms = _dedupe_texts((preferences.get("avoid") or []) + (requirement.get("avoid") or []))
     must_names = _dedupe_texts([item.get("name") for item in requirement.get("must_include") or [] if isinstance(item, dict)])
     anchors = _coordinate_anchors(preferences)
+    compact_route = bool(preferences.get("compact_route"))
     max_activities = activity_limit(pace, requirement)
     activities: list[Activity] = []
 
@@ -115,7 +116,15 @@ def plan_day(
             avoid_terms=avoid_terms,
             search_activities_fn=search_activities_fn,
         )
-        selected = select_activity(candidates, slot, interests, must_names, activities[-1] if activities else None, anchors)
+        selected = select_activity(
+            candidates,
+            slot,
+            interests,
+            must_names,
+            activities[-1] if activities else None,
+            anchors,
+            compact_route=compact_route,
+        )
         if selected:
             used_activity_keys.add(activity_key(selected))
             activities.append(selected)

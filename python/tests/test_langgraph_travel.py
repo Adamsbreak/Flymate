@@ -238,6 +238,33 @@ def test_itinerary_agent_passes_hotel_anchor_to_adapter_preferences():
     }
 
 
+def test_itinerary_agent_compacts_route_when_critic_flags_spread_day():
+    captured = {}
+
+    class FakeItineraryAdapter:
+        def generate_itinerary(self, **kwargs):
+            captured.update(kwargs)
+            return {"daily_plan": [{"day": 1, "activities": [], "notes": []}], "raw": {}}
+
+    context = {
+        "constraints": {"destination_city": "成都", "days": 1, "people_count": 2},
+        "preferences": {"interests": ["景点"]},
+        "hotel_summary": {"recommended_area": "锦江区"},
+        "flight_summary": {},
+        "task": {
+            "goal": "Revise itinerary to satisfy route_compactness.",
+            "constraints": ["第 2 天行程点跨度过大，建议按同一区域或住处附近重新收拢。"],
+            "allowed_changes": ["itinerary_state"],
+        },
+    }
+
+    ItineraryAgent(adapter=FakeItineraryAdapter()).run(context)
+
+    assert captured["pace"] == "轻松"
+    assert captured["preferences"]["compact_route"] is True
+    assert "跨区折返" in captured["preferences"]["avoid"]
+
+
 def test_update_with_unchanged_structured_context_does_not_rerun_flight():
     parser = ContextParser()
     manager = StateManager()

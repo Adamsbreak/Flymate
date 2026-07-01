@@ -55,6 +55,21 @@ def test_scoring_prefers_activity_near_anchor_for_first_stop():
     assert selected.travel_time_minutes > 0
 
 
+def test_compact_route_strengthens_previous_stop_distance_penalty():
+    previous = Activity(name="Start", latitude=30.0, longitude=104.0)
+    near = Activity(name="Near lower rating", rating=6.0, latitude=30.01, longitude=104.01, time_slot="afternoon")
+    far = Activity(name="Far higher rating", rating=10.0, latitude=30.04, longitude=104.04, time_slot="afternoon")
+
+    assert score_activity(far, "afternoon", ["景点"], [], previous) > score_activity(near, "afternoon", ["景点"], [], previous)
+    assert score_activity(near, "afternoon", ["景点"], [], previous, compact_route=True) > score_activity(
+        far, "afternoon", ["景点"], [], previous, compact_route=True
+    )
+
+    selected = select_activity([far, near], "afternoon", ["景点"], [], previous, compact_route=True)
+    assert selected is not None
+    assert selected.name == "Near lower rating"
+
+
 def test_avoid_and_activity_limit_rules():
     assert avoid_activity(Activity(name="人多景点", category="sightseeing"), ["人多"]) is True
     assert activity_limit("轻松", {}) == 2

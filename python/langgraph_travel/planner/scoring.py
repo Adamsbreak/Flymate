@@ -14,12 +14,13 @@ def select_activity(
     must_names: list[str],
     previous: Activity | None = None,
     anchors: list[dict[str, float]] | None = None,
+    compact_route: bool = False,
 ) -> Activity | None:
     if not candidates:
         return None
     selected = sorted(
         candidates,
-        key=lambda activity: activity_sort_key(activity, slot, interests, must_names, previous, anchors),
+        key=lambda activity: activity_sort_key(activity, slot, interests, must_names, previous, anchors, compact_route),
     )[0]
     updates: dict[str, object] = {}
     if not selected.time_slot:
@@ -43,8 +44,9 @@ def activity_sort_key(
     must_names: list[str],
     previous: Activity | None = None,
     anchors: list[dict[str, float]] | None = None,
+    compact_route: bool = False,
 ) -> tuple[float, str]:
-    score = score_activity(activity, slot, interests, must_names, previous, anchors)
+    score = score_activity(activity, slot, interests, must_names, previous, anchors, compact_route)
     return (-round(score, 4), stable_hash(f"{activity.name}|{activity.address}|{activity.provider}"))
 
 
@@ -55,6 +57,7 @@ def score_activity(
     must_names: list[str],
     previous: Activity | None = None,
     anchors: list[dict[str, float]] | None = None,
+    compact_route: bool = False,
 ) -> float:
     score = 0.0
     text = activity_text(activity)
@@ -82,11 +85,11 @@ def score_activity(
         score += 2.0
     if previous and _has_coordinates(previous) and _has_coordinates(activity):
         distance = haversine_km(float(previous.latitude), float(previous.longitude), float(activity.latitude), float(activity.longitude))
-        score -= min(distance, 20.0) * 1.5
+        score -= min(distance, 20.0) * (3.0 if compact_route else 1.5)
     elif _has_coordinates(activity):
         anchor_distance = nearest_anchor_distance_km(activity, anchors or [])
         if anchor_distance is not None:
-            score -= min(anchor_distance, 25.0)
+            score -= min(anchor_distance, 25.0) * (2.0 if compact_route else 1.0)
     return score
 
 

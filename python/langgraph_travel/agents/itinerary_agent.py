@@ -127,6 +127,13 @@ def _itinerary_preferences(preferences: dict[str, Any], constraints: dict[str, A
     if any(keyword in task_text for keyword in ["activity_density", "comfort_issue", "降低密度", "偏满", "时间冲突", "time_window"]):
         pace = "轻松"
         avoid = _dedupe_texts(avoid + ["太赶"])
+    compact_route = any(
+        keyword in task_text
+        for keyword in ["route_compactness", "geo_compactness", "跨度过大", "重新收拢", "同一区域", "跨区"]
+    )
+    if compact_route:
+        pace = "轻松"
+        avoid = _dedupe_texts(avoid + ["跨区折返", "长距离移动"])
     if any(keyword in task_text for keyword in ["budget_violation", "预算", "付费", "tickets"]):
         avoid = _dedupe_texts(avoid + ["付费活动", "太贵"])
 
@@ -134,6 +141,7 @@ def _itinerary_preferences(preferences: dict[str, Any], constraints: dict[str, A
     adapter_preferences["interests"] = interests
     adapter_preferences["pace"] = pace
     adapter_preferences["avoid"] = avoid
+    adapter_preferences["compact_route"] = compact_route or bool(preferences.get("compact_route"))
     if task:
         adapter_preferences["revision_task"] = {
             "goal": task.get("goal"),
