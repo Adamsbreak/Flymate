@@ -75,9 +75,19 @@ golang/bin/
 
 # Local temp
 _tmp_flyai_cli/
+_tmp*/
+tmp/
+temp/
+*.tmp
+*.temp
+*.bak
+*.orig
+*.cache
 
 # Test output
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 .coverage
 htmlcov/
 python/pytest-cache-files-*/
@@ -89,6 +99,7 @@ python/pytest-cache-files-*/
 /project_*_interview_qa.md
 
 # Generated reports and documents
+/reports/
 /python/reports/
 *.pdf
 
