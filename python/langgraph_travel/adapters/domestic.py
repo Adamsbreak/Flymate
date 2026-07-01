@@ -15,8 +15,7 @@ from tools.places_search import search_places
 from tools.amap_api import amap_ready, geocode_address_amap
 
 from langgraph_travel.cache import cache_key, tool_cache
-from langgraph_travel.planner.feasibility import allowed_slots_for_day
-from langgraph_travel.planner.itinerary import plan_day
+from langgraph_travel.planner.itinerary import plan_itinerary
 
 
 class DomesticFlightAPIAdapter:
@@ -299,39 +298,19 @@ class DomesticItineraryAPIAdapter:
         preferences: dict | None = None,
     ) -> dict:
         interest_brief = self._collect_interest_queries(destination_city, days, interests, pace, preferences or {})
-        keywords = interest_brief.get("poi_queries") or interests or ["美食", "景点"]
-        area_keywords = interest_brief.get("area_queries") or []
-        planner_preferences = preferences or {}
-        if hotel_area:
-            keywords = [hotel_area] + keywords
-            area_keywords = [hotel_area] + area_keywords
-
-        daily_plan: list[dict] = []
-        used_activity_keys: set[str] = set()
-        for day in range(1, max(days, 1) + 1):
-            slot_plan = self._one_day(
-                destination_city,
-                day,
-                keywords,
-                pace,
-                allowed_slots=self._allowed_slots(day, days, arrival_time, return_time),
-                used_activity_keys=used_activity_keys,
-                area_keywords=area_keywords,
-                preferences=planner_preferences,
-            )
-            if day == 1 and arrival_time:
-                slot_plan["notes"].append(f"已考虑抵达时间：{arrival_time}")
-            if day == days and return_time:
-                slot_plan["notes"].append(f"已考虑返程时间：{return_time}")
-            daily_plan.append(slot_plan)
-
-        return {
-            "daily_plan": daily_plan,
-            "raw": {
-                "source": "llm_interest_amap_poi_rules" if interest_brief.get("source") == "llm" else "amap_poi_rules",
-                "interest_brief": interest_brief,
-            },
-        }
+        return plan_itinerary(
+            city=destination_city,
+            days=days,
+            interests=interests,
+            pace=pace,
+            hotel_area=hotel_area,
+            arrival_time=arrival_time,
+            return_time=return_time,
+            preferences=preferences,
+            interest_brief=interest_brief,
+            search_activities_fn=search_activities,
+            search_places_fn=search_places,
+        )
 
     @staticmethod
     def _collect_interest_queries(city: str, days: int, interests: list[str], pace: str, preferences: dict) -> dict:
@@ -367,34 +346,6 @@ class DomesticItineraryAPIAdapter:
             "poi_queries": poi_queries[:12],
             "area_queries": _dedupe_texts(data.get("area_queries") or [])[:6],
         }
-
-    @staticmethod
-    def _allowed_slots(day: int, days: int, arrival_time: str | None, return_time: str | None) -> list[str]:
-        return allowed_slots_for_day(day, days, arrival_time, return_time)
-
-    @staticmethod
-    def _one_day(
-        city: str,
-        day: int,
-        interests: list[str],
-        pace: str,
-        allowed_slots: list[str],
-        used_activity_keys: set[str],
-        area_keywords: list[str],
-        preferences: dict,
-    ) -> dict:
-        return plan_day(
-            city=city,
-            day=day,
-            interests=interests,
-            pace=pace,
-            allowed_slots=allowed_slots,
-            used_activity_keys=used_activity_keys,
-            area_keywords=area_keywords,
-            preferences=preferences,
-            search_activities_fn=search_activities,
-            search_places_fn=search_places,
-        )
 
 def calc_nights(start: str | None, end: str | None, default: int = 3) -> int:
     if not start or not end:

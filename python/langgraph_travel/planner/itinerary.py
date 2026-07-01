@@ -4,6 +4,7 @@ from typing import Any
 
 from models.schemas import Activity
 
+from langgraph_travel.planner.feasibility import allowed_slots_for_day
 from langgraph_travel.planner.retrieval import (
     SearchActivitiesFn,
     SearchPlacesFn,
@@ -12,6 +13,72 @@ from langgraph_travel.planner.retrieval import (
     retrieve_slot_candidates,
 )
 from langgraph_travel.planner.scoring import activity_limit, select_activity
+
+
+def plan_itinerary(
+    *,
+    city: str,
+    days: int,
+    interests: list[str],
+    pace: str,
+    hotel_area: str | None = None,
+    arrival_time: str | None = None,
+    return_time: str | None = None,
+    preferences: dict[str, Any] | None = None,
+    interest_brief: dict[str, Any] | None = None,
+    search_activities_fn: SearchActivitiesFn,
+    search_places_fn: SearchPlacesFn,
+) -> dict[str, Any]:
+    """Build a deterministic multi-day itinerary from retrieval/scoring primitives.
+
+    The adapter may still provide an LLM-derived ``interest_brief`` for broad POI
+    search terms, but day orchestration, time-window handling, de-duplication,
+    and notes belong here in the business planner.
+    """
+    preferences = preferences or {}
+    interest_brief = interest_brief or {}
+    total_days = max(int(days or 1), 1)
+    keywords = _dedupe_texts(interest_brief.get("poi_queries") or interests or ["本地美食", "热门景点"])
+    area_keywords = _dedupe_texts(interest_brief.get("area_queries") or [])
+    if hotel_area:
+        keywords = _dedupe_texts([hotel_area] + keywords)
+        area_keywords = _dedupe_texts([hotel_area] + area_keywords)
+
+    daily_plan: list[dict[str, Any]] = []
+    used_activity_keys: set[str] = set()
+    for day in range(1, total_days + 1):
+        allowed_slots = allowed_slots_for_day(day, total_days, arrival_time, return_time)
+        slot_plan = plan_day(
+            city=city,
+            day=day,
+            interests=keywords,
+            pace=pace,
+            allowed_slots=allowed_slots,
+            used_activity_keys=used_activity_keys,
+            area_keywords=area_keywords,
+            preferences=preferences,
+            search_activities_fn=search_activities_fn,
+            search_places_fn=search_places_fn,
+        )
+        if day == 1 and arrival_time:
+            slot_plan["notes"].append(f"已考虑抵达时间：{arrival_time}")
+        if day == total_days and return_time:
+            slot_plan["notes"].append(f"已考虑返程时间：{return_time}")
+        daily_plan.append(slot_plan)
+
+    source = "planner_rules"
+    if interest_brief.get("source") == "llm":
+        source = "llm_interest_amap_poi_rules"
+    elif interest_brief:
+        source = "amap_poi_rules"
+
+    return {
+        "daily_plan": daily_plan,
+        "raw": {
+            "source": source,
+            "interest_brief": interest_brief,
+        },
+    }
 
 
 def plan_day(

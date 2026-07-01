@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from langgraph_travel.cache import tool_cache
-from langgraph_travel.planner.itinerary import plan_day
+from langgraph_travel.planner.itinerary import plan_day, plan_itinerary
 from models.schemas import Activity
 
 
@@ -63,3 +63,70 @@ def test_plan_day_uses_fallback_when_provider_pool_empty():
 
     assert result["activities"][0]["name"] == "城市公园"
     assert result["activities"][0]["provider"] == "amap_place_fallback"
+
+
+def test_plan_itinerary_orchestrates_days_time_windows_and_dedupes():
+    tool_cache.clear()
+    calls = []
+
+    def fake_search_activities(**kwargs):
+        calls.append(kwargs)
+        interest = (kwargs.get("interests") or [""])[0]
+        slot = kwargs["slot"]
+        return [
+            Activity(
+                name=f"{interest}-{slot}",
+                address=f"{interest}-{slot}",
+                rating=8.0,
+                price=0,
+                time_slot=slot,
+            ),
+            Activity(
+                name="跨天重复景点",
+                address="same",
+                rating=7.0,
+                price=0,
+                time_slot=slot,
+            ),
+        ]
+
+    result = plan_itinerary(
+        city="成都",
+        days=2,
+        interests=["美食"],
+        pace="轻松",
+        hotel_area="春熙路",
+        arrival_time="2026-07-10 13:00",
+        return_time="2026-07-11 16:00",
+        interest_brief={"source": "llm", "poi_queries": ["宽窄巷子"], "area_queries": ["锦江区"]},
+        search_activities_fn=fake_search_activities,
+        search_places_fn=lambda **kwargs: [],
+    )
+
+    assert result["raw"]["source"] == "llm_interest_amap_poi_rules"
+    assert len(result["daily_plan"]) == 2
+    assert [item["time_slot"] for item in result["daily_plan"][0]["activities"]] == ["evening"]
+    assert [item["time_slot"] for item in result["daily_plan"][1]["activities"]] == ["morning"]
+    assert result["daily_plan"][0]["notes"] == ["已考虑抵达时间：2026-07-10 13:00"]
+    assert result["daily_plan"][1]["notes"] == ["已考虑返程时间：2026-07-11 16:00"]
+    assert calls[0]["interests"] == ["春熙路"]
+    assert calls[0]["area_keywords"] == ["春熙路", "锦江区"]
+
+
+def test_plan_itinerary_uses_rule_fallback_without_interest_brief():
+    tool_cache.clear()
+
+    result = plan_itinerary(
+        city="成都",
+        days=0,
+        interests=[],
+        pace="轻松",
+        search_activities_fn=lambda **kwargs: [
+            Activity(name=f"{kwargs['interests'][0]}-{kwargs['slot']}", price=0, time_slot=kwargs["slot"])
+        ],
+        search_places_fn=lambda **kwargs: [],
+    )
+
+    assert result["raw"]["source"] == "planner_rules"
+    assert len(result["daily_plan"]) == 1
+    assert result["daily_plan"][0]["activities"]
