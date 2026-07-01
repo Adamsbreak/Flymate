@@ -265,6 +265,18 @@ class LangGraphTravelAgent:
             elif violation.get("type") == "missing_data":
                 missing = ",".join(str(item) for item in evidence.get("missing_components") or [])
                 evidence_key = f"missing={missing}"
+            elif violation.get("component") == "itinerary":
+                evidence_key = "|".join(
+                    [
+                        f"day={evidence.get('day') or ''}",
+                        f"time_slot={evidence.get('time_slot') or ''}",
+                        f"time={evidence.get('time') or ''}",
+                        f"arrival={evidence.get('arrival_time') or ''}",
+                        f"return={evidence.get('return_departure_time') or ''}",
+                        f"compactness={evidence.get('compactness') or ''}",
+                        f"span={_rounded_number(evidence.get('max_span_km'))}",
+                    ]
+                )
             result.append(
                 "|".join(
                     [

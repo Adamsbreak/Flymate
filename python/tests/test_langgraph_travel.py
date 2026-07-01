@@ -651,6 +651,52 @@ def test_repeated_critic_violation_degrades_without_second_identical_retry():
     assert final_response["next_actions"]
 
 
+def test_repeated_route_compactness_violation_degrades_without_looping():
+    itinerary = {
+        "daily_plan": [
+            {"day": 1, "activities": []},
+            {
+                "day": 2,
+                "activities": [{"name": "A", "time_slot": "afternoon"}, {"name": "B", "time_slot": "evening"}],
+                "route_summary": {"status": "ok", "compactness": "spread", "max_span_km": 18.5, "coordinate_coverage": 1.0},
+            },
+            {"day": 3, "activities": []},
+        ],
+        "estimated_ticket_cost": 0,
+        "estimated_local_transport_cost": 80,
+        "estimated_food_cost": 300,
+    }
+    state = _state_with_plan(
+        flights=[_flight_candidate("flight_001", 1200)],
+        hotels=[_hotel_candidate("hotel_001", 400, 88)],
+        itinerary=itinerary,
+        budget=6000,
+    )
+    assembly = PlanAssembler().assemble(state)
+    state.active.candidate_plans = assembly["candidate_plans"]
+
+    manager = StateManager()
+    graph_agent = LangGraphTravelAgent()
+    first_output = CriticAgent().run({"active": state.active.model_dump(), "revision_round": 0, "max_revision_rounds": 3})
+    state = manager.write_agent_output(state, first_output)
+    state = manager.apply_submitted_proposals(state)
+    state = graph_agent._create_revision_tasks_from_critic(state)
+
+    assert state.revision_round == 1
+    assert state.working.revision_tasks[0].target_agent == "itinerary"
+
+    second_output = CriticAgent().run({"active": state.active.model_dump(), "revision_round": state.revision_round, "max_revision_rounds": 3})
+    state = manager.write_agent_output(state, second_output)
+    state = manager.apply_submitted_proposals(state)
+    state = graph_agent._create_revision_tasks_from_critic(state)
+    critic = state.active.current_plan["critic_state"]["critic_result"]
+
+    assert critic["decision"] == "degrade"
+    assert "itinerary" in critic["degradation"]["failed_components"]
+    assert state.revision_round == 1
+    assert state.working.revision_tasks == []
+
+
 def test_all_candidates_fail_after_three_rounds_degrades():
     state = _state_with_plan(
         flights=[_flight_candidate("flight_001", 1200)],
