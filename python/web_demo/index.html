@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Travel Agent Chat Demo</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f6f3ee;
+      --panel: rgba(255, 255, 255, .82);
+      --ink: #20201d;
+      --muted: #7c766c;
+      --line: rgba(32, 32, 29, .1);
+      --brand: #256f64;
+      --brand-2: #d9833f;
+      --soft: #ecf4ef;
+      --shadow: 0 24px 80px rgba(53, 43, 27, .14);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(circle at 12% 10%, rgba(217, 131, 63, .18), transparent 32%),
+        radial-gradient(circle at 84% 16%, rgba(37, 111, 100, .18), transparent 30%),
+        var(--bg);
+      color: var(--ink);
+    }
+    .shell {
+      width: min(1180px, calc(100vw - 32px));
+      margin: 24px auto;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 360px;
+      gap: 18px;
+    }
+    header {
+      grid-column: 1 / -1;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 6px 4px 10px;
+    }
+    .brand { display: flex; gap: 12px; align-items: center; }
+    .mark {
+      width: 42px; height: 42px; border-radius: 15px;
+      display: grid; place-items: center;
+      background: linear-gradient(135deg, var(--brand), #4aa391);
+      color: white; box-shadow: 0 12px 34px rgba(37, 111, 100, .28);
+      font-size: 21px;
+    }
+    h1 { margin: 0; font-size: 20px; letter-spacing: -.02em; }
+    .subtitle { margin-top: 3px; color: var(--muted); font-size: 13px; }
+    .status {
+      border: 1px solid var(--line);
+      background: rgba(255,255,255,.54);
+      border-radius: 999px;
+      padding: 8px 12px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .card {
+      background: var(--panel);
+      backdrop-filter: blur(18px);
+      border: 1px solid rgba(255,255,255,.72);
+      border-radius: 28px;
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+    .chat {
+      min-height: calc(100vh - 120px);
+      display: grid;
+      grid-template-rows: 1fr auto;
+    }
+    .messages {
+      padding: 24px;
+      overflow: auto;
+      max-height: calc(100vh - 240px);
+    }
+    .msg {
+      display: flex;
+      margin-bottom: 16px;
+      gap: 10px;
+    }
+    .msg.user { justify-content: flex-end; }
+    .bubble {
+      max-width: min(620px, 84%);
+      padding: 13px 15px;
+      border-radius: 18px;
+      line-height: 1.55;
+      font-size: 15px;
+      white-space: pre-wrap;
+    }
+    .assistant .bubble {
+      background: white;
+      border: 1px solid var(--line);
+    }
+    .user .bubble {
+      background: var(--brand);
+      color: white;
+      border-bottom-right-radius: 6px;
+    }
+    .composer {
+      border-top: 1px solid var(--line);
+      padding: 16px;
+      background: rgba(255,255,255,.56);
+    }
+    .quick {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .chip {
+      border: 1px solid var(--line);
+      background: white;
+      border-radius: 999px;
+      padding: 8px 11px;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 13px;
+    }
+    .input-row { display: flex; gap: 10px; }
+    textarea {
+      flex: 1;
+      min-height: 52px;
+      max-height: 130px;
+      resize: vertical;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 13px 14px;
+      font: inherit;
+      outline: none;
+      background: white;
+    }
+    button {
+      border: 0;
+      border-radius: 18px;
+      background: var(--brand-2);
+      color: white;
+      padding: 0 20px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:disabled { opacity: .58; cursor: wait; }
+    aside { display: grid; gap: 18px; align-content: start; }
+    .side-card { padding: 20px; }
+    .side-card h2 {
+      margin: 0 0 12px;
+      font-size: 15px;
+      letter-spacing: -.01em;
+    }
+    .kv {
+      display: grid;
+      gap: 8px;
+      font-size: 13px;
+      color: var(--muted);
+      word-break: break-all;
+    }
+    .kv strong { color: var(--ink); font-weight: 700; }
+    .days { display: grid; gap: 10px; }
+    .day {
+      border: 1px solid var(--line);
+      background: white;
+      border-radius: 18px;
+      padding: 12px;
+    }
+    .day-title { font-weight: 800; margin-bottom: 7px; }
+    .activity {
+      color: var(--muted);
+      font-size: 13px;
+      padding: 5px 0;
+      border-top: 1px dashed rgba(32,32,29,.12);
+    }
+    .activity:first-of-type { border-top: 0; }
+    pre {
+      max-height: 260px;
+      overflow: auto;
+      margin: 0;
+      font-size: 12px;
+      background: #171915;
+      color: #e7ecd7;
+      border-radius: 18px;
+      padding: 14px;
+    }
+    @media (max-width: 920px) {
+      .shell { grid-template-columns: 1fr; }
+      .chat { min-height: 70vh; }
+      .messages { max-height: 58vh; }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <div class="brand">
+        <div class="mark">✈</div>
+        <div>
+          <h1>旅行规划 Agent</h1>
+          <div class="subtitle">Conversation Runtime + SQLite 持久化演示</div>
+        </div>
+      </div>
+      <div class="status" id="status">ready</div>
+    </header>
+
+    <section class="card chat">
+      <div class="messages" id="messages"></div>
+      <form class="composer" id="form">
+        <div class="quick">
+          <span class="chip">我想从武汉去成都玩3天，预算10000，两个人，喜欢美食和城市漫步</span>
+          <span class="chip">第二天别太累，路线紧凑一点</span>
+          <span class="chip">另外帮我规划一个广州周末游</span>
+        </div>
+        <div class="input-row">
+          <textarea id="input" placeholder="输入你的旅行需求，例如：我想从武汉去成都玩3天，预算10000，两个人..."></textarea>
+          <button id="send" type="submit">发送</button>
+        </div>
+      </form>
+    </section>
+
+    <aside>
+      <section class="card side-card">
+        <h2>会话状态</h2>
+        <div class="kv">
+          <div>conversation_id: <strong id="conversation">-</strong></div>
+          <div>goal_id: <strong id="goal">-</strong></div>
+          <div>snapshot_id: <strong id="snapshot">-</strong></div>
+          <div>run_id: <strong id="run">-</strong></div>
+        </div>
+      </section>
+      <section class="card side-card">
+        <h2>行程摘要</h2>
+        <div class="days" id="days"><div class="subtitle">发送第一条消息后显示。</div></div>
+      </section>
+      <section class="card side-card">
+        <h2>原始返回</h2>
+        <pre id="raw">{}</pre>
+      </section>
+    </aside>
+  </main>
+
+  <script>
+    const messages = document.querySelector('#messages');
+    const form = document.querySelector('#form');
+    const input = document.querySelector('#input');
+    const statusEl = document.querySelector('#status');
+    const send = document.querySelector('#send');
+    const state = { conversation_id: localStorage.getItem('travel_conversation_id') || null };
+
+    addMessage('assistant', '你好，我是你的旅行规划 Agent。先发一个旅行需求，我会保留 conversation_id，后续消息会继续修改同一个规划。');
+
+    document.querySelectorAll('.chip').forEach(chip => {
+      chip.addEventListener('click', () => {
+        input.value = chip.textContent;
+        input.focus();
+      });
+    });
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = '';
+      addMessage('user', text);
+      await sendChat(text);
+    });
+
+    async function sendChat(message) {
+      statusEl.textContent = 'planning...';
+      send.disabled = true;
+      try {
+        const intent = message.includes('另外') || message.includes('新规划') || message.includes('新建') ? 'new_goal' : 'continue_goal';
+        const res = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message,
+            conversation_id: state.conversation_id,
+            intent_type: intent
+          })
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        state.conversation_id = data.conversation_id;
+        localStorage.setItem('travel_conversation_id', data.conversation_id);
+        addMessage('assistant', data.answer);
+        renderMeta(data);
+        renderDays(data.daily_plan || []);
+        document.querySelector('#raw').textContent = JSON.stringify(data, null, 2);
+        statusEl.textContent = data.status || 'ready';
+      } catch (err) {
+        addMessage('assistant', '请求失败：' + err.message);
+        statusEl.textContent = 'error';
+      } finally {
+        send.disabled = false;
+      }
+    }
+
+    function addMessage(role, text) {
+      const row = document.createElement('div');
+      row.className = `msg ${role}`;
+      row.innerHTML = `<div class="bubble">${escapeHtml(text)}</div>`;
+      messages.appendChild(row);
+      messages.scrollTop = messages.scrollHeight;
+    }
+
+    function renderMeta(data) {
+      document.querySelector('#conversation').textContent = data.conversation_id || '-';
+      document.querySelector('#goal').textContent = data.goal_id || '-';
+      document.querySelector('#snapshot').textContent = data.snapshot_id || '-';
+      document.querySelector('#run').textContent = data.run_id || '-';
+    }
+
+    function renderDays(days) {
+      const root = document.querySelector('#days');
+      if (!days.length) {
+        root.innerHTML = '<div class="subtitle">暂无 daily_plan。</div>';
+        return;
+      }
+      root.innerHTML = days.map((day, index) => {
+        const title = day.city ? `Day ${day.day || index + 1} · ${day.city}` : `Day ${day.day || index + 1}`;
+        const acts = (day.activities || []).slice(0, 5).map(act => {
+          const name = act.name || act.title || act.poi_name || '未命名活动';
+          const slot = act.time_slot || act.slot || act.time || '';
+          return `<div class="activity">${escapeHtml(slot ? `${slot} · ${name}` : name)}</div>`;
+        }).join('');
+        return `<div class="day"><div class="day-title">${escapeHtml(title)}</div>${acts || '<div class="activity">暂无活动明细</div>'}</div>`;
+      }).join('');
+    }
+
+    function escapeHtml(value) {
+      return String(value).replace(/[&<>"']/g, ch => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;'
+      }[ch]));
+    }
+  </script>
+</body>
+</html>
