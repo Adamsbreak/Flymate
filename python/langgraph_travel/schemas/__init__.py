@@ -213,6 +213,50 @@ class ArchiveRefs(BaseModel):
     raw_api_results: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class RunTrace(BaseModel):
+    run_id: str = Field(default_factory=lambda: f"run_{uuid4().hex[:12]}")
+    conversation_id: str | None = None
+    goal_id: str | None = None
+    turn_id: str | None = None
+    input_message: str = ""
+    intent_type: str = "continue_goal"
+    affected_agents: list[str] = Field(default_factory=list)
+    started_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    ended_at: str | None = None
+    status: str = "running"
+
+
+class RoundMemory(BaseModel):
+    round_id: str = Field(default_factory=lambda: f"round_{uuid4().hex[:12]}")
+    run_id: str
+    round_type: str = "initial_plan"
+    revision_round: int = 0
+    agent_order: list[str] = Field(default_factory=list)
+    parallel_agents: list[str] = Field(default_factory=list)
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+
+class RevisionAttemptMemory(BaseModel):
+    attempt_id: str = Field(default_factory=lambda: f"rev_{uuid4().hex[:12]}")
+    run_id: str
+    violation_signature: list[str] = Field(default_factory=list)
+    target_agent: str = ""
+    repair_strategy: str = ""
+    input_state_version: int = 0
+    output_state_version: int = 0
+    changed_fields: list[str] = Field(default_factory=list)
+    before_summary: str = ""
+    after_summary: str = ""
+    improvement_score: float | None = None
+    status: str = "recorded"
+
+
+class AgentWorkingMemory(BaseModel):
+    run_traces: list[RunTrace] = Field(default_factory=list)
+    round_memories: list[RoundMemory] = Field(default_factory=list)
+    revision_attempts: list[RevisionAttemptMemory] = Field(default_factory=list)
+
+
 class ParsedEvent(BaseModel):
     event_type: str
     parsed_constraints: dict[str, Any] = Field(default_factory=dict)
@@ -257,6 +301,7 @@ class TravelPlanState(BaseModel):
         }
     )
     working: WorkingState = Field(default_factory=WorkingState)
+    agent_memory: AgentWorkingMemory = Field(default_factory=AgentWorkingMemory)
     history_summary: HistorySummary = Field(default_factory=HistorySummary)
     archive_refs: ArchiveRefs = Field(default_factory=ArchiveRefs)
     parsed_event: ParsedEvent | None = None
