@@ -2,7 +2,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from langgraph_travel.conversation import ConversationRuntime, InMemoryConversationRepository
+from langgraph_travel.conversation import (
+    ConversationRuntime,
+    InMemoryConversationRepository,
+    SQLiteConversationRepository,
+)
 from langgraph_travel.schemas import ParsedEvent, TravelPlanState
 
 
@@ -77,3 +81,29 @@ def test_runtime_new_goal_does_not_pollute_previous_goal() -> None:
     assert second.state.active.current_plan["turn_messages"] == ["另外规划一个广州周末游"]
     assert repo.get_snapshot(first.snapshot.id).to_state().active.current_plan["turn_messages"] == ["规划成都三日游"]
     assert repo.get_conversation(first.conversation.id).active_goal_id == second.goal.id
+
+
+def test_sqlite_repository_persists_latest_snapshot_across_runtime_instances(tmp_path) -> None:
+    db_path = tmp_path / "conversation.db"
+    first_runtime = ConversationRuntime(
+        agent=FakeTravelAgent(),
+        repository=SQLiteConversationRepository(db_path),
+    )
+
+    first = first_runtime.run("规划成都三日游", user_id="u1")
+
+    second_runtime = ConversationRuntime(
+        agent=FakeTravelAgent(),
+        repository=SQLiteConversationRepository(db_path),
+    )
+    second = second_runtime.run(
+        "第二天轻松一点",
+        user_id="u1",
+        conversation_id=first.conversation.id,
+    )
+
+    assert second.conversation.id == first.conversation.id
+    assert second.goal.id == first.goal.id
+    assert second.state.active.current_plan["turn_messages"] == ["规划成都三日游", "第二天轻松一点"]
+    assert len(second.state.agent_memory.run_traces) == 2
+    assert second_runtime.repository.get_goal(second.goal.id).latest_snapshot_id == second.snapshot.id

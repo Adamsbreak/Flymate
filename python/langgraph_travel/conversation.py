@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import json
+import sqlite3
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Protocol
 from uuid import uuid4
 
@@ -113,6 +116,199 @@ class InMemoryConversationRepository:
     def get_snapshot(self, snapshot_id: str) -> GoalStateSnapshot | None:
         item = self.snapshots.get(snapshot_id)
         return item.model_copy(deep=True) if item else None
+
+
+class SQLiteConversationRepository:
+    def __init__(self, db_path: str | Path) -> None:
+        self.db_path = str(db_path)
+        self._init_schema()
+
+    def save_conversation(self, conversation: Conversation) -> Conversation:
+        conversation.updated_at = _now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                insert into conversations (id, user_id, title, active_goal_id, status, created_at, updated_at)
+                values (?, ?, ?, ?, ?, ?, ?)
+                on conflict(id) do update set
+                  user_id=excluded.user_id,
+                  title=excluded.title,
+                  active_goal_id=excluded.active_goal_id,
+                  status=excluded.status,
+                  updated_at=excluded.updated_at
+                """,
+                (
+                    conversation.id,
+                    conversation.user_id,
+                    conversation.title,
+                    conversation.active_goal_id,
+                    conversation.status,
+                    conversation.created_at,
+                    conversation.updated_at,
+                ),
+            )
+        return conversation.model_copy(deep=True)
+
+    def get_conversation(self, conversation_id: str) -> Conversation | None:
+        with self._connect() as conn:
+            row = conn.execute("select * from conversations where id = ?", (conversation_id,)).fetchone()
+        return Conversation(**dict(row)) if row else None
+
+    def save_turn(self, turn: ConversationTurn) -> ConversationTurn:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                insert into conversation_turns (id, conversation_id, goal_id, role, content, metadata_json, created_at)
+                values (?, ?, ?, ?, ?, ?, ?)
+                on conflict(id) do update set
+                  conversation_id=excluded.conversation_id,
+                  goal_id=excluded.goal_id,
+                  role=excluded.role,
+                  content=excluded.content,
+                  metadata_json=excluded.metadata_json
+                """,
+                (
+                    turn.id,
+                    turn.conversation_id,
+                    turn.goal_id,
+                    turn.role,
+                    turn.content,
+                    json.dumps(turn.metadata, ensure_ascii=False),
+                    turn.created_at,
+                ),
+            )
+        return turn.model_copy(deep=True)
+
+    def save_goal(self, goal: Goal) -> Goal:
+        goal.updated_at = _now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                insert into goals (id, conversation_id, user_id, goal_type, title, status, latest_snapshot_id, created_at, updated_at)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                on conflict(id) do update set
+                  conversation_id=excluded.conversation_id,
+                  user_id=excluded.user_id,
+                  goal_type=excluded.goal_type,
+                  title=excluded.title,
+                  status=excluded.status,
+                  latest_snapshot_id=excluded.latest_snapshot_id,
+                  updated_at=excluded.updated_at
+                """,
+                (
+                    goal.id,
+                    goal.conversation_id,
+                    goal.user_id,
+                    goal.goal_type,
+                    goal.title,
+                    goal.status,
+                    goal.latest_snapshot_id,
+                    goal.created_at,
+                    goal.updated_at,
+                ),
+            )
+        return goal.model_copy(deep=True)
+
+    def get_goal(self, goal_id: str) -> Goal | None:
+        with self._connect() as conn:
+            row = conn.execute("select * from goals where id = ?", (goal_id,)).fetchone()
+        return Goal(**dict(row)) if row else None
+
+    def list_goals(self, conversation_id: str) -> list[Goal]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "select * from goals where conversation_id = ? order by created_at",
+                (conversation_id,),
+            ).fetchall()
+        return [Goal(**dict(row)) for row in rows]
+
+    def save_snapshot(self, snapshot: GoalStateSnapshot) -> GoalStateSnapshot:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                insert into goal_state_snapshots
+                  (id, conversation_id, goal_id, state_version, state_json, trigger_turn_id, created_at)
+                values (?, ?, ?, ?, ?, ?, ?)
+                on conflict(id) do update set
+                  state_version=excluded.state_version,
+                  state_json=excluded.state_json,
+                  trigger_turn_id=excluded.trigger_turn_id
+                """,
+                (
+                    snapshot.id,
+                    snapshot.conversation_id,
+                    snapshot.goal_id,
+                    snapshot.state_version,
+                    json.dumps(snapshot.state_json, ensure_ascii=False),
+                    snapshot.trigger_turn_id,
+                    snapshot.created_at,
+                ),
+            )
+        return snapshot.model_copy(deep=True)
+
+    def get_snapshot(self, snapshot_id: str) -> GoalStateSnapshot | None:
+        with self._connect() as conn:
+            row = conn.execute("select * from goal_state_snapshots where id = ?", (snapshot_id,)).fetchone()
+        if not row:
+            return None
+        data = dict(row)
+        data["state_json"] = json.loads(data["state_json"])
+        return GoalStateSnapshot(**data)
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        conn.execute("pragma foreign_keys = on")
+        return conn
+
+    def _init_schema(self) -> None:
+        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                create table if not exists conversations (
+                  id text primary key,
+                  user_id text not null,
+                  title text,
+                  active_goal_id text,
+                  status text not null,
+                  created_at text not null,
+                  updated_at text not null
+                );
+
+                create table if not exists conversation_turns (
+                  id text primary key,
+                  conversation_id text not null references conversations(id),
+                  goal_id text,
+                  role text not null,
+                  content text not null,
+                  metadata_json text not null,
+                  created_at text not null
+                );
+
+                create table if not exists goals (
+                  id text primary key,
+                  conversation_id text not null references conversations(id),
+                  user_id text not null,
+                  goal_type text not null,
+                  title text,
+                  status text not null,
+                  latest_snapshot_id text,
+                  created_at text not null,
+                  updated_at text not null
+                );
+
+                create table if not exists goal_state_snapshots (
+                  id text primary key,
+                  conversation_id text not null references conversations(id),
+                  goal_id text not null references goals(id),
+                  state_version integer not null,
+                  state_json text not null,
+                  trigger_turn_id text references conversation_turns(id),
+                  created_at text not null
+                );
+                """
+            )
 
 
 class ConversationRunResult(BaseModel):

@@ -4,6 +4,7 @@ __all__ = [
     "ConversationRuntime",
     "InMemoryConversationRepository",
     "LangGraphTravelAgent",
+    "SQLiteConversationRepository",
     "TravelPlanState",
     "plan_from_preferences",
     "plan_from_request",
@@ -11,12 +12,13 @@ __all__ = [
 
 
 def __getattr__(name: str):
-    if name in {"ConversationRuntime", "InMemoryConversationRepository"}:
-        from .conversation import ConversationRuntime, InMemoryConversationRepository
+    if name in {"ConversationRuntime", "InMemoryConversationRepository", "SQLiteConversationRepository"}:
+        from .conversation import ConversationRuntime, InMemoryConversationRepository, SQLiteConversationRepository
 
         mapping = {
             "ConversationRuntime": ConversationRuntime,
             "InMemoryConversationRepository": InMemoryConversationRepository,
+            "SQLiteConversationRepository": SQLiteConversationRepository,
         }
         return mapping[name]
     if name in {"LangGraphTravelAgent", "plan_from_preferences", "plan_from_request"}:
