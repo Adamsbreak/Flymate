@@ -103,6 +103,12 @@ python/pytest-cache-files-*/
 /python/reports/
 *.pdf
 
+# Generated benchmark outputs
+/python/tests/benchmark/*_report.txt
+/python/tests/benchmark/*_report.md
+/python/tests/benchmark/*_results.json
+/python/tests/benchmark/*_compare_results.json
+
 # Personal temporary scripts
 /generate_interview_pdf.py
 /rot.py
