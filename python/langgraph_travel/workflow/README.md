@@ -25,8 +25,10 @@ START
   -> END
 ```
 
-The orchestration subgraph performs intent parsing, requirement extraction and merge,
-hard-conflict validation, execution-plan construction, and a deterministic route guard.
+The orchestration subgraph performs intent parsing, requirement extraction, preference
+snapshot loading, deterministic preference resolution, hard-conflict validation,
+execution-plan construction, and a deterministic route guard. Request parsing and
+preference loading run in parallel and join before requirement resolution.
 
 The two planning strategies are native subgraphs:
 
@@ -38,14 +40,26 @@ signatures and the configured revision limit stop infinite repair loops.
 
 ## Business-agent migration
 
-`AgentRunners` is the temporary port boundary. The default runners return explicit
+`AgentRunners` is the business port boundary. The default runners return explicit
 placeholder results so graph behavior can be tested without network providers. Replace
-the four callables with adapters around the existing flight, hotel, itinerary, and critic
-agents one at a time. When all production entry points use this graph, remove the legacy
-graph and any old state-management code that has no remaining imports.
+them with `domestic_runners()` to call the existing flight, hotel, and itinerary provider
+agents. Those runners receive only constraints, resolved effective preferences, and
+declared upstream domain summaries.
 
 ## Persistence
 
 Pass a LangGraph checkpointer to `build_travel_graph(checkpointer=...)`. Child subgraphs
 are compiled without their own saver so the parent checkpointer propagates into them.
-Tests use `InMemorySaver`; the Redis saver can be injected through the same parameter.
+Tests use `InMemorySaver`; production uses `PostgresSaver`.
+
+PostgreSQL has two separate responsibilities:
+
+- LangGraph-owned checkpoint tables restore one `thread_id`/goal execution.
+- Application-owned preference tables persist evidence and cross-thread user profiles.
+
+Redis is not the durable checkpointer. It caches active user preference snapshots and
+may also keep a recent-message window. A Redis failure falls back to PostgreSQL.
+
+`production_graph_from_env()` wires the PostgreSQL saver, preference repository, Redis
+cache, and domestic runners. Call `checkpointer.setup()` only during deployment or an
+explicit migration step.

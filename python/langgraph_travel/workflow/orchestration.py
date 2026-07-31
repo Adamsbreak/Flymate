@@ -7,6 +7,13 @@ from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
 
+from langgraph_travel.preferences import (
+    PreferenceRecord,
+    PreferenceService,
+    PreferenceSnapshot,
+    TurnInterpreter,
+)
+from langgraph_travel.preferences.interpreter import merge_interpretation
 from langgraph_travel.state.contracts import OrchestrationState, RequirementConflict
 from langgraph_travel.state.invalidation import infer_affected_domains
 from langgraph_travel.state.reducers import merge_mapping
@@ -16,9 +23,24 @@ VALID_INTENTS = {"query", "full_plan", "revise", "clarify"}
 VALID_STRATEGIES = {"poi_first", "flight_first"}
 
 
-def parse_intent(state: OrchestrationState) -> dict[str, Any]:
+def parse_intent(
+    state: OrchestrationState,
+    interpreter: TurnInterpreter | None = None,
+) -> dict[str, Any]:
     request = deepcopy(state["request"])
-    structured = request.get("structured") or {}
+    supplied = request.get("structured") or {}
+    if interpreter is not None:
+        try:
+            interpreted = interpreter.interpret(
+                request.get("raw_input", ""),
+                supplied,
+            )
+            structured = merge_interpretation(interpreted, supplied)
+            request["structured"] = structured
+        except Exception:
+            structured = supplied
+    else:
+        structured = supplied
     explicit = structured.get("intent")
     message = request.get("raw_input", "").strip()
     current_plan = state.get("plan") or {}
@@ -54,20 +76,108 @@ def extract_requirements(state: OrchestrationState) -> dict[str, Any]:
         values = structured.get(section)
         if isinstance(values, dict):
             patch[section] = merge_mapping(patch.get(section, {}), values)
-    return {"requirement_patch": patch}
+    supplied_evidence = structured.get("preference_evidence") or []
+    return {
+        "requirement_patch": patch,
+        "preference_evidence_patch": [
+            deepcopy(item) for item in supplied_evidence if isinstance(item, dict)
+        ],
+    }
 
 
-def merge_requirements(state: OrchestrationState) -> dict[str, Any]:
+def load_preference_snapshot(
+    state: OrchestrationState,
+    service: PreferenceService | None,
+) -> dict[str, Any]:
+    memory = deepcopy(state["preference_memory"])
+    if service is None:
+        memory.update(
+            {
+                "load_status": "disabled",
+                "profile_version": None,
+                "active_preferences": [],
+                "matched_preferences": [],
+                "source": "none",
+                "error": None,
+            }
+        )
+        return {"preference_memory": memory}
+    try:
+        snapshot = service.load_snapshot(state["meta"]["user_id"])
+        memory.update(
+            {
+                "load_status": "loaded",
+                "profile_version": snapshot.profile_version,
+                "active_preferences": [
+                    item.model_dump(mode="json") for item in snapshot.preferences
+                ],
+                "matched_preferences": [],
+                "source": snapshot.source,
+                "error": None,
+            }
+        )
+    except Exception as exc:
+        memory.update(
+            {
+                "load_status": "failed",
+                "profile_version": None,
+                "active_preferences": [],
+                "matched_preferences": [],
+                "source": "fallback",
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+        )
+    return {"preference_memory": memory}
+
+
+def merge_requirements(
+    state: OrchestrationState,
+    service: PreferenceService | None = None,
+) -> dict[str, Any]:
     requirements = deepcopy(state["requirements"])
     patch = state.get("requirement_patch") or {}
     for section in ("constraints", "preferences"):
         values = patch.get(section)
         if isinstance(values, dict):
             requirements[section] = merge_mapping(requirements[section], values)
+    preference_memory = deepcopy(state["preference_memory"])
+    if service is None:
+        effective = deepcopy(requirements["preferences"])
+        provenance: dict[str, Any] = {}
+    else:
+        snapshot = PreferenceSnapshot(
+            user_id=state["meta"]["user_id"],
+            profile_version=preference_memory.get("profile_version") or 0,
+            preferences=[
+                PreferenceRecord.model_validate(item)
+                for item in preference_memory["active_preferences"]
+            ],
+            source=preference_memory["source"],
+        )
+        matched = service.match(
+            snapshot,
+            state["request"].get("structured", {}).get("trip_context") or {},
+        )
+        preference_memory["matched_preferences"] = matched
+        effective, provenance = service.resolve(
+            requirements["preferences"],
+            matched,
+        )
+    requirements["effective_preferences"] = effective
+    requirements["preference_provenance"] = provenance
+    version = state["preference_memory"].get("profile_version")
+    requirements["preference_snapshot_version"] = str(version) if version is not None else None
     requirements["conflicts"] = []
+    preference_memory["evidence_to_record"] = deepcopy(
+        state.get("preference_evidence_patch") or []
+    )
     request = deepcopy(state["request"])
     request["change_patch"] = deepcopy(patch)
-    return {"requirements": requirements, "request": request}
+    return {
+        "requirements": requirements,
+        "request": request,
+        "preference_memory": preference_memory,
+    }
 
 
 def _conflict(fields: list[str], message: str) -> RequirementConflict:
@@ -142,7 +252,7 @@ def build_execution_plan(state: OrchestrationState) -> dict[str, Any]:
             reason = "仅重新运行受变更影响的业务领域"
     else:
         requested_strategy = structured.get("strategy")
-        preferences = requirements["preferences"]
+        preferences = requirements["effective_preferences"]
         if requested_strategy in VALID_STRATEGIES:
             strategy = requested_strategy
             reason = "使用显式指定的规划策略"
@@ -194,17 +304,35 @@ def validate_route(state: OrchestrationState) -> dict[str, Any]:
     return {"control": control}
 
 
-def build_orchestration_subgraph():
+def build_orchestration_subgraph(
+    *,
+    preference_service: PreferenceService | None = None,
+    turn_interpreter: TurnInterpreter | None = None,
+):
     builder = StateGraph(OrchestrationState)
-    builder.add_node("parse_intent", parse_intent)
+    builder.add_node(
+        "parse_intent",
+        lambda state: parse_intent(state, turn_interpreter),
+    )
     builder.add_node("extract_requirements", extract_requirements)
-    builder.add_node("merge_requirements", merge_requirements)
+    builder.add_node(
+        "load_preference_snapshot",
+        lambda state: load_preference_snapshot(state, preference_service),
+    )
+    builder.add_node(
+        "merge_requirements",
+        lambda state: merge_requirements(state, preference_service),
+    )
     builder.add_node("validate_requirements", validate_requirements)
     builder.add_node("build_execution_plan", build_execution_plan)
     builder.add_node("validate_route", validate_route)
     builder.add_edge(START, "parse_intent")
+    builder.add_edge(START, "load_preference_snapshot")
     builder.add_edge("parse_intent", "extract_requirements")
-    builder.add_edge("extract_requirements", "merge_requirements")
+    builder.add_edge(
+        ["extract_requirements", "load_preference_snapshot"],
+        "merge_requirements",
+    )
     builder.add_edge("merge_requirements", "validate_requirements")
     builder.add_edge("validate_requirements", "build_execution_plan")
     builder.add_edge("build_execution_plan", "validate_route")

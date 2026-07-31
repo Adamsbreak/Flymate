@@ -412,6 +412,8 @@ class ConversationRuntime:
         if conversation_id:
             conversation = self.repository.get_conversation(conversation_id)
             if conversation:
+                if conversation.user_id != user_id:
+                    raise PermissionError("conversation does not belong to this user")
                 return conversation
         return self.repository.save_conversation(Conversation(user_id=user_id))
 
@@ -425,6 +427,8 @@ class ConversationRuntime:
         if goal_id:
             goal = self.repository.get_goal(goal_id)
             if goal:
+                if goal.user_id != user_id:
+                    raise PermissionError("goal does not belong to this user")
                 return goal
         if intent_type != "new_goal" and conversation.active_goal_id:
             goal = self.repository.get_goal(conversation.active_goal_id)

@@ -6,6 +6,11 @@ from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
 
+from langgraph_travel.preferences import (
+    PreferenceEvidence,
+    PreferenceService,
+    TurnInterpreter,
+)
 from langgraph_travel.state.contracts import TravelGraphState
 from langgraph_travel.state.factory import utc_now
 from langgraph_travel.state.invalidation import DOMAIN_ORDER, invalidate_domains
@@ -124,6 +129,45 @@ def build_final_response(state: TravelGraphState) -> dict[str, Any]:
     }
 
 
+def record_preference_evidence(
+    state: TravelGraphState,
+    service: PreferenceService | None,
+) -> dict[str, Any]:
+    if service is None:
+        return {}
+    recorded: list[dict[str, Any]] = []
+    for index, item in enumerate(state["preference_memory"]["evidence_to_record"]):
+        try:
+            payload = {
+                **item,
+                "event_id": item.get("event_id")
+                or f"{state['meta']['turn_id']}:preference:{index}",
+                "user_id": state["meta"]["user_id"],
+                "goal_id": item.get("goal_id") or state["meta"]["goal_id"],
+                "turn_id": item.get("turn_id") or state["meta"]["turn_id"],
+            }
+            evidence = PreferenceEvidence.model_validate(payload)
+            version = service.record(evidence)
+            recorded.append(
+                {
+                    "event_id": evidence.event_id,
+                    "type": "preference_evidence_recorded",
+                    "source": "preference_memory",
+                    "payload": {"profile_version": version},
+                }
+            )
+        except Exception as exc:
+            recorded.append(
+                {
+                    "event_id": f"{state['meta']['turn_id']}:preference_error:{index}",
+                    "type": "preference_evidence_failed",
+                    "source": "preference_memory",
+                    "payload": {"error": f"{type(exc).__name__}: {exc}"},
+                }
+            )
+    return {"events": recorded} if recorded else {}
+
+
 def _route_after_orchestration(state: TravelGraphState) -> str:
     route = state["control"].get("route_decision")
     if route in {"query", "clarify", "revise", "poi_first", "flight_first"}:
@@ -140,10 +184,22 @@ def _route_after_critic(state: TravelGraphState) -> str:
     return "finish"
 
 
-def build_travel_graph(*, runners: AgentRunners | None = None, checkpointer: Any = None):
+def build_travel_graph(
+    *,
+    runners: AgentRunners | None = None,
+    checkpointer: Any = None,
+    preference_service: PreferenceService | None = None,
+    turn_interpreter: TurnInterpreter | None = None,
+):
     active_runners = runners or default_runners()
     builder = StateGraph(TravelGraphState)
-    builder.add_node("orchestration", build_orchestration_subgraph())
+    builder.add_node(
+        "orchestration",
+        build_orchestration_subgraph(
+            preference_service=preference_service,
+            turn_interpreter=turn_interpreter,
+        ),
+    )
     builder.add_node("prepare_execution", prepare_execution)
     builder.add_node("query_answer", answer_query)
     builder.add_node("clarification", ask_for_clarification)
@@ -153,6 +209,10 @@ def build_travel_graph(*, runners: AgentRunners | None = None, checkpointer: Any
     builder.add_node("assemble_plan", assemble_plan)
     builder.add_node("critic", build_critic_subgraph(active_runners))
     builder.add_node("final_response", build_final_response)
+    builder.add_node(
+        "record_preference_evidence",
+        lambda state: record_preference_evidence(state, preference_service),
+    )
 
     builder.add_edge(START, "orchestration")
     builder.add_edge("orchestration", "prepare_execution")
@@ -167,8 +227,8 @@ def build_travel_graph(*, runners: AgentRunners | None = None, checkpointer: Any
             "flight_first": "flight_first",
         },
     )
-    builder.add_edge("query_answer", END)
-    builder.add_edge("clarification", END)
+    builder.add_edge("query_answer", "record_preference_evidence")
+    builder.add_edge("clarification", "record_preference_evidence")
     builder.add_edge("poi_first", "assemble_plan")
     builder.add_edge("flight_first", "assemble_plan")
     builder.add_edge("targeted_revision", "assemble_plan")
@@ -178,5 +238,6 @@ def build_travel_graph(*, runners: AgentRunners | None = None, checkpointer: Any
         _route_after_critic,
         {"revise": "targeted_revision", "clarify": "clarification", "finish": "final_response"},
     )
-    builder.add_edge("final_response", END)
+    builder.add_edge("final_response", "record_preference_evidence")
+    builder.add_edge("record_preference_evidence", END)
     return builder.compile(checkpointer=checkpointer)

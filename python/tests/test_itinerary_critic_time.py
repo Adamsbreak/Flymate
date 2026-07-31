@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from langgraph_travel.adapters.domestic import DomesticItineraryAPIAdapter
 from langgraph_travel.agents.critic_agent import CriticAgent
+from langgraph_travel.cache import tool_cache
 from langgraph_travel.plan_assembler import PlanAssembler
 from langgraph_travel.planner.feasibility import allowed_slots_for_day, check_time_windows
 from langgraph_travel.schemas import TravelPlanState
@@ -229,6 +230,8 @@ def test_itinerary_selects_deterministic_scored_candidates_not_provider_first(mo
 
 def test_itinerary_writes_travel_minutes_for_geo_compact_sequence(monkeypatch):
     import langgraph_travel.adapters.domestic as domestic
+
+    tool_cache.clear()
 
     def fake_search_activities(city, interests=None, slot="", **kwargs):
         if slot == "morning":

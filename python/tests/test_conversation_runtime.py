@@ -107,3 +107,20 @@ def test_sqlite_repository_persists_latest_snapshot_across_runtime_instances(tmp
     assert second.state.active.current_plan["turn_messages"] == ["规划成都三日游", "第二天轻松一点"]
     assert len(second.state.agent_memory.run_traces) == 2
     assert second_runtime.repository.get_goal(second.goal.id).latest_snapshot_id == second.snapshot.id
+
+
+def test_conversation_cannot_be_reused_by_another_user() -> None:
+    repo = InMemoryConversationRepository()
+    runtime = ConversationRuntime(agent=FakeTravelAgent(), repository=repo)
+    first = runtime.run("规划成都三日游", user_id="user-one")
+
+    try:
+        runtime.run(
+            "读取其他用户的规划",
+            user_id="user-two",
+            conversation_id=first.conversation.id,
+        )
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("cross-user conversation access was not rejected")

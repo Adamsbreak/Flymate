@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -30,7 +30,7 @@ app.add_middleware(
 
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1)
-    user_id: str = "user_001"
+    user_id: str = Field(..., min_length=8)
     conversation_id: str | None = None
     goal_id: str | None = None
     intent_type: str = "continue_goal"
@@ -62,14 +62,17 @@ async def health():
 
 @app.post("/api/chat", response_model=ChatResponse)
 async def chat(req: ChatRequest):
-    result = runtime.run(
-        req.message,
-        user_id=req.user_id,
-        conversation_id=req.conversation_id,
-        goal_id=req.goal_id,
-        intent_type=req.intent_type,
-        structured=req.structured,
-    )
+    try:
+        result = runtime.run(
+            req.message,
+            user_id=req.user_id,
+            conversation_id=req.conversation_id,
+            goal_id=req.goal_id,
+            intent_type=req.intent_type,
+            structured=req.structured,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     state = result.state
     final_response = state.final_response or {}
     run_trace = state.agent_memory.run_traces[-1] if state.agent_memory.run_traces else None

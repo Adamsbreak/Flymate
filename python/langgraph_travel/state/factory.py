@@ -67,9 +67,20 @@ def create_initial_state(
         "requirements": {
             "constraints": {},
             "preferences": {},
+            "effective_preferences": {},
+            "preference_provenance": {},
             "assumptions": [],
             "conflicts": [],
             "preference_snapshot_version": None,
+        },
+        "preference_memory": {
+            "load_status": "not_loaded",
+            "profile_version": None,
+            "active_preferences": [],
+            "matched_preferences": [],
+            "evidence_to_record": [],
+            "source": "none",
+            "error": None,
         },
         "control": {
             "strategy": None,

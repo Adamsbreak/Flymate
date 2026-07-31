@@ -54,9 +54,21 @@ class RequirementConflict(TypedDict):
 class RequirementState(TypedDict):
     constraints: dict[str, Any]
     preferences: dict[str, Any]
+    effective_preferences: dict[str, Any]
+    preference_provenance: dict[str, Any]
     assumptions: list[dict[str, Any]]
     conflicts: list[RequirementConflict]
     preference_snapshot_version: str | None
+
+
+class PreferenceMemoryState(TypedDict):
+    load_status: Literal["not_loaded", "loaded", "failed", "disabled"]
+    profile_version: int | None
+    active_preferences: list[dict[str, Any]]
+    matched_preferences: list[dict[str, Any]]
+    evidence_to_record: list[dict[str, Any]]
+    source: Literal["redis", "postgresql", "memory", "fallback", "none"]
+    error: str | None
 
 
 class ExecutionPlan(TypedDict):
@@ -138,6 +150,7 @@ class TravelGraphState(TypedDict):
     conversation: ConversationState
     request: RequestState
     requirements: RequirementState
+    preference_memory: PreferenceMemoryState
     control: ControlState
     flight: DomainState
     hotel: DomainState
@@ -149,10 +162,13 @@ class TravelGraphState(TypedDict):
 
 
 class OrchestrationState(TypedDict, total=False):
+    meta: RunMeta
     conversation: ConversationState
     request: RequestState
     requirements: RequirementState
+    preference_memory: PreferenceMemoryState
     control: ControlState
     plan: PlanState
     requirement_patch: dict[str, Any]
+    preference_evidence_patch: list[dict[str, Any]]
     validation_errors: list[str]

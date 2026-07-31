@@ -246,7 +246,13 @@
     const input = document.querySelector('#input');
     const statusEl = document.querySelector('#status');
     const send = document.querySelector('#send');
-    const state = { conversation_id: localStorage.getItem('travel_conversation_id') || null };
+    const storedUserId = localStorage.getItem('travel_user_id');
+    const userId = storedUserId || `anonymous-${crypto.randomUUID()}`;
+    localStorage.setItem('travel_user_id', userId);
+    const state = {
+      user_id: userId,
+      conversation_id: localStorage.getItem('travel_conversation_id') || null
+    };
 
     addMessage('assistant', '你好，我是你的旅行规划 Agent。先发一个旅行需求，我会保留 conversation_id，后续消息会继续修改同一个规划。');
 
@@ -276,6 +282,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             message,
+            user_id: state.user_id,
             conversation_id: state.conversation_id,
             intent_type: intent
           })

@@ -19,6 +19,7 @@ def test_initial_state_is_complete_and_serializable() -> None:
         "conversation",
         "request",
         "requirements",
+        "preference_memory",
         "control",
         "flight",
         "hotel",
