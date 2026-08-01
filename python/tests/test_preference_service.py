@@ -227,3 +227,52 @@ def test_recorded_explicit_evidence_is_visible_to_a_new_thread() -> None:
     assert result["requirements"]["effective_preferences"]["hotel_requirement"][
         "api_search"
     ]["keywords"] == ["全季"]
+
+
+def test_unregistered_hotel_memory_is_not_injected_into_execution_preferences() -> None:
+    _repository, _cache, service = _service()
+    service.record(
+        PreferenceEvidence(
+            user_id="u1",
+            preference_key="hotel.unreviewed_custom_key",
+            preference_value="不可直接执行",
+            evidence_type="explicit_long_term",
+            classifier_confidence=0.95,
+        )
+    )
+
+    snapshot = service.load_snapshot("u1")
+    effective, provenance = service.resolve({}, service.match(snapshot, {}))
+
+    assert "hotel.unreviewed_custom_key" not in effective
+    assert "hotel.unreviewed_custom_key" not in provenance
+
+
+def test_registered_itinerary_memory_is_injected_and_unknown_key_is_not() -> None:
+    _repository, _cache, service = _service()
+    service.record(
+        PreferenceEvidence(
+            user_id="u1",
+            preference_key="itinerary.environment",
+            preference_value="indoor",
+            evidence_type="explicit_long_term",
+            classifier_confidence=0.95,
+        )
+    )
+    service.record(
+        PreferenceEvidence(
+            user_id="u1",
+            preference_key="itinerary.unreviewed_custom_key",
+            preference_value="不可直接执行",
+            evidence_type="explicit_long_term",
+            classifier_confidence=0.95,
+        )
+    )
+
+    snapshot = service.load_snapshot("u1")
+    effective, provenance = service.resolve({}, service.match(snapshot, {}))
+
+    assert effective["itinerary_requirement"]["environment"] == "indoor"
+    assert "itinerary.environment" in provenance
+    assert "itinerary.unreviewed_custom_key" not in effective
+    assert "itinerary.unreviewed_custom_key" not in provenance

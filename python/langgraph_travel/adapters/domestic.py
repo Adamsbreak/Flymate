@@ -29,6 +29,9 @@ class DomesticFlightAPIAdapter:
         preferences: dict | None = None,
     ) -> dict:
         preferences = preferences or {}
+        requirement = preferences.get("flight_requirement") or {}
+        api_search = requirement.get("api_search") or {}
+        cabin_class = str(api_search.get("cabin_class") or "economy")
         outbound = tool_cache.get_or_set(
             cache_key(
                 "flight",
@@ -36,6 +39,7 @@ class DomesticFlightAPIAdapter:
                 arrival_city=destination_city,
                 date=start_date,
                 people_count=people_count,
+                cabin_class=cabin_class,
             ),
             lambda: search_flights_with_result(
                 departure_city=departure_city,
@@ -43,7 +47,7 @@ class DomesticFlightAPIAdapter:
                 date=start_date,
                 adults=people_count,
                 count=8,
-                cabin_class="economy",
+                cabin_class=cabin_class,
             ),
         )
         inbound = tool_cache.get_or_set(
@@ -53,6 +57,7 @@ class DomesticFlightAPIAdapter:
                 arrival_city=departure_city,
                 date=end_date,
                 people_count=people_count,
+                cabin_class=cabin_class,
             ),
             lambda: search_flights_with_result(
                 departure_city=destination_city,
@@ -60,7 +65,7 @@ class DomesticFlightAPIAdapter:
                 date=end_date,
                 adults=people_count,
                 count=8,
-                cabin_class="economy",
+                cabin_class=cabin_class,
             ),
         )
         return {

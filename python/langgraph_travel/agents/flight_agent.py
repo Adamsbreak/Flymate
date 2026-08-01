@@ -39,6 +39,7 @@ class FlightAgent:
             result["return"],
             int(constraints.get("people_count") or 1),
             constraints.get("budget_total"),
+            context.get("preferences"),
         )
         issues: list[Issue] = []
         if not candidates:

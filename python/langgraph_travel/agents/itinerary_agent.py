@@ -104,12 +104,21 @@ def _coerce_anchor(value: dict[str, Any] | None) -> dict[str, Any] | None:
 
 def _itinerary_preferences(preferences: dict[str, Any], constraints: dict[str, Any], task: dict[str, Any]) -> dict[str, Any]:
     requirement = preferences.get("itinerary_requirement") or {}
+    environment = str(requirement.get("environment") or "").lower()
+    mobility_mode = str(requirement.get("mobility_mode") or "").lower()
+    walking_tolerance = str(requirement.get("walking_tolerance") or "").lower()
     interests = _dedupe_texts(
         _as_list(requirement.get("geo_anchors"))
         + [item.get("name") for item in requirement.get("must_include") or [] if isinstance(item, dict)]
         + _as_list(requirement.get("themes"))
         + _as_list(preferences.get("interests"))
     )
+    if environment == "indoor":
+        interests = _dedupe_texts(interests + ["室内景点", "博物馆", "美术馆"])
+    elif environment == "outdoor":
+        interests = _dedupe_texts(interests + ["户外景点", "公园", "自然风光"])
+    if mobility_mode == "walking":
+        interests = _dedupe_texts(interests + ["城市漫步"])
     if not interests:
         interests = ["美食", "城市漫步"]
 
@@ -127,11 +136,20 @@ def _itinerary_preferences(preferences: dict[str, Any], constraints: dict[str, A
     if any(keyword in task_text for keyword in ["activity_density", "comfort_issue", "降低密度", "偏满", "时间冲突", "time_window"]):
         pace = "轻松"
         avoid = _dedupe_texts(avoid + ["太赶"])
-    compact_route = any(
+    revision_compact_route = any(
         keyword in task_text
         for keyword in ["route_compactness", "geo_compactness", "跨度过大", "重新收拢", "同一区域", "跨区"]
     )
-    if compact_route:
+    compact_route = (
+        revision_compact_route
+        or bool(preferences.get("compact_route"))
+        or mobility_mode == "walking"
+        or walking_tolerance == "low"
+    )
+    if walking_tolerance == "low":
+        pace = "轻松"
+        avoid = _dedupe_texts(avoid + ["长距离步行", "跨区折返"])
+    if revision_compact_route:
         pace = "轻松"
         avoid = _dedupe_texts(avoid + ["跨区折返", "长距离移动"])
     if any(keyword in task_text for keyword in ["budget_violation", "预算", "付费", "tickets"]):
@@ -141,7 +159,7 @@ def _itinerary_preferences(preferences: dict[str, Any], constraints: dict[str, A
     adapter_preferences["interests"] = interests
     adapter_preferences["pace"] = pace
     adapter_preferences["avoid"] = avoid
-    adapter_preferences["compact_route"] = compact_route or bool(preferences.get("compact_route"))
+    adapter_preferences["compact_route"] = compact_route
     if task:
         adapter_preferences["revision_task"] = {
             "goal": task.get("goal"),

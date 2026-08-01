@@ -8,6 +8,12 @@ from pydantic import BaseModel, Field
 
 from langgraph_travel.state.reducers import merge_mapping
 
+from .registry import (
+    flight_preference_catalog,
+    hotel_preference_catalog,
+    itinerary_preference_catalog,
+)
+
 
 class TurnInterpretation(BaseModel):
     intent: str | None = None
@@ -73,6 +79,18 @@ def merge_interpretation(
 
 
 def _prompt(message: str, structured: dict[str, Any]) -> str:
+    supported_hotel_preferences = json.dumps(
+        hotel_preference_catalog(),
+        ensure_ascii=False,
+    )
+    supported_flight_preferences = json.dumps(
+        flight_preference_catalog(),
+        ensure_ascii=False,
+    )
+    supported_itinerary_preferences = json.dumps(
+        itinerary_preference_catalog(),
+        ensure_ascii=False,
+    )
     return f"""
 Parse this travel-planning turn into exactly one JSON object:
 
@@ -108,6 +126,15 @@ Rules:
   evidence, but must not be activated by this single statement.
 - Explicit rejection must identify the rejected preference value.
 - Do not infer preference evidence from a system recommendation or from silence.
+- For hotel preference evidence, use only a preference_key from this registry:
+  {supported_hotel_preferences}
+- For flight preference evidence, use only a preference_key from this registry:
+  {supported_flight_preferences}
+- For itinerary preference evidence, use only a preference_key from this registry:
+  {supported_itinerary_preferences}
+- If a hotel preference does not fit the registry, do not force it into a known
+  key. Keep it out of preference_evidence; the current-turn request may still be
+  represented in constraints or preferences.
 - Keep hard trip requirements in constraints and soft current-turn choices in
   preferences.
 - Do not invent missing facts; use unknown for missing context.

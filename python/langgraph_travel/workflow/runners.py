@@ -9,6 +9,7 @@ from typing import Any, Callable
 from langgraph_travel.agents.flight_agent import FlightAgent
 from langgraph_travel.agents.hotel_agent import HotelAgent
 from langgraph_travel.agents.itinerary_agent import ItineraryAgent
+from langgraph_travel.state.context_compiler import ContextCompiler
 from langgraph_travel.state.contracts import DomainState, ReviewState, TravelGraphState
 
 
@@ -132,6 +133,7 @@ def domestic_runners(
     flight_agent: FlightAgent | None = None,
     hotel_agent: HotelAgent | None = None,
     itinerary_agent: ItineraryAgent | None = None,
+    context_compiler: ContextCompiler | None = None,
 ) -> AgentRunners:
     """Run the existing domestic provider agents from the native workflow.
 
@@ -144,6 +146,7 @@ def domestic_runners(
         "hotel": hotel_agent or HotelAgent(),
         "itinerary": itinerary_agent or ItineraryAgent(),
     }
+    compiler = context_compiler or ContextCompiler()
 
     def make_runner(domain: str) -> DomainRunner:
         def run(state: TravelGraphState, phase: str) -> DomainState:
@@ -153,18 +156,39 @@ def domestic_runners(
                 "hotel": state["hotel"]["version"],
                 "itinerary": state["itinerary"]["version"],
             }
-            context = {
-                "constraints": deepcopy(state["requirements"]["constraints"]),
-                "preferences": deepcopy(
-                    state["requirements"]["effective_preferences"]
-                ),
-                "flight_summary": deepcopy(state["flight"]["data"]),
-                "hotel_summary": deepcopy(state["hotel"]["data"]),
-                "itinerary_summary": deepcopy(state["itinerary"]["data"]),
-                "task": _revision_task(state, domain),
-                "phase": phase,
-            }
+            context: dict[str, Any] = {}
             try:
+                revision_task = _revision_task(state, domain)
+                if domain == "hotel":
+                    context = compiler.for_hotel(
+                        state,
+                        phase=phase,
+                        task=revision_task,
+                    ).to_agent_input()
+                elif domain == "flight":
+                    context = compiler.for_flight(
+                        state,
+                        phase=phase,
+                        task=revision_task,
+                    ).to_agent_input()
+                elif domain == "itinerary":
+                    context = compiler.for_itinerary(
+                        state,
+                        phase=phase,
+                        task=revision_task,
+                    ).to_agent_input()
+                else:
+                    context = {
+                        "constraints": deepcopy(state["requirements"]["constraints"]),
+                        "preferences": deepcopy(
+                            state["requirements"]["effective_preferences"]
+                        ),
+                        "flight_summary": deepcopy(state["flight"]["data"]),
+                        "hotel_summary": deepcopy(state["hotel"]["data"]),
+                        "itinerary_summary": deepcopy(state["itinerary"]["data"]),
+                        "task": revision_task,
+                        "phase": phase,
+                    }
                 output = agents[domain].run(context)
             except Exception as exc:
                 return {
@@ -206,8 +230,7 @@ def domestic_runners(
                     {
                         "domain": domain,
                         "phase": phase,
-                        "constraints": context["constraints"],
-                        "effective_preferences": context["preferences"],
+                        "context": context,
                         "dependencies": dependencies,
                     }
                 ),

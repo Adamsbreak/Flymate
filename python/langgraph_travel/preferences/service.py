@@ -9,6 +9,7 @@ from langgraph_travel.state.reducers import merge_mapping
 
 from .cache import PreferenceCache
 from .models import PreferenceEvidence, PreferenceRecord, PreferenceSnapshot
+from .registry import get_preference_definition, inject_registered_preference
 from .repository import PreferenceRepository
 
 
@@ -85,7 +86,12 @@ class PreferenceService:
             grouped.setdefault(str(item["preference_key"]), []).append(item)
         for key, items in grouped.items():
             selected = [items[0]]
-            if key in {"hotel.brand", "flight.airline", "itinerary.interests"}:
+            definition = get_preference_definition(key)
+            supports_multiple = bool(definition and definition.multi_value) or key in {
+                "flight.airline",
+                "itinerary.interests",
+            }
+            if supports_multiple:
                 selected.extend(
                     item
                     for item in items[1 : self.multi_value_limit]
@@ -94,16 +100,16 @@ class PreferenceService:
                 )
             values = [item["preference_value"] for item in selected]
             injected_value: Any = values if len(values) > 1 else values[0]
-            _inject(effective, key, injected_value)
-            provenance[key] = [
-                {
-                    "source": "long_term",
-                    "preference_id": item["preference_id"],
-                    "profile_score": item["injection_score"],
-                    "scope": item["scope"],
-                }
-                for item in selected
-            ]
+            if _inject(effective, key, injected_value):
+                provenance[key] = [
+                    {
+                        "source": "long_term",
+                        "preference_id": item["preference_id"],
+                        "profile_score": item["injection_score"],
+                        "scope": item["scope"],
+                    }
+                    for item in selected
+                ]
         effective = merge_mapping(effective, deepcopy(turn_preferences))
         for key in _flatten_keys(turn_preferences):
             provenance[key] = {"source": "current_turn"}
@@ -176,22 +182,19 @@ def _recency(preference: PreferenceRecord, half_life_days: float) -> float:
     return round(math.pow(0.5, age_days / max(half_life_days, 1.0)), 4)
 
 
-def _inject(target: dict[str, Any], key: str, value: Any) -> None:
-    if key == "hotel.brand":
-        requirement = target.setdefault("hotel_requirement", {})
-        api_search = requirement.setdefault("api_search", {})
-        filters = requirement.setdefault("filters", {})
-        brands = value if isinstance(value, list) else [value]
-        api_search["keywords"] = list(dict.fromkeys([*api_search.get("keywords", []), *brands]))
-        filters["brand_aliases"] = list(dict.fromkeys([*filters.get("brand_aliases", []), *brands]))
-        filters.setdefault("require_brand_match", False)
-        return
+def _inject(target: dict[str, Any], key: str, value: Any) -> bool:
+    if inject_registered_preference(target, key, value):
+        return True
+    # Unknown managed-domain memories remain available as evidence/profile
+    # records, but cannot affect a real query until a registry entry exists.
+    if key.startswith(("hotel.", "flight.", "itinerary.")):
+        return False
     aliases = {
         "travel.pace": "pace",
-        "hotel.area": "hotel_preference",
         "itinerary.interests": "interests",
     }
     target[aliases.get(key, key)] = deepcopy(value)
+    return True
 
 
 def _flatten_keys(value: dict[str, Any], prefix: str = "") -> list[str]:
